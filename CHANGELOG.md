@@ -5,6 +5,7 @@
 * CI: run lint and tests on Linux and Windows, cache npm and Gradle
 ## 1.9.3
 * Publish to Open VSX via trusted publishing
+* Ship ThirdPartyNotices.txt in the extension package
 
 ## 1.9.2
 * Normalize all newlines in terminal output (#131)
