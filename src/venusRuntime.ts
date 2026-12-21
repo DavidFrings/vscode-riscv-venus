@@ -525,19 +525,26 @@ export class VenusRuntime extends EventEmitter {
 		this.updateStack();
 	}
 
+	private static readonly CALL_REGEX = /jalr?\sx1/;
+
 	private updateStack() {
-		const jumpRegex = new RegExp("jalr?\\sx1");
-
-		let instInfo = simulator.driver.getCurrentInstruction();
-
-		var assemblyLine: AssemblyLine = {pc: instInfo.pc, mCode: instInfo.mcode, basicCode: instInfo.basicCode, assemblyViewLine: 0, sourceLine: 0, sourcePath: "unkown"};
+		const jumpRegex = VenusRuntime.CALL_REGEX;
 
 		let pc = simulator.driver.sim.getPC();
 		let instruction = this.pcToAssemblyLine.get(pc);
-		if (instruction) {
-			assemblyLine.assemblyViewLine = instruction.assemblyViewLine;
-			assemblyLine.sourceLine = instruction.sourceLine;
-			assemblyLine.sourcePath = instruction.sourcePath;
+
+		// Disassembling every executed instruction is slow; the table holds the same text, unless the text segment is mutable.
+		var assemblyLine: AssemblyLine;
+		if (instruction && !simulator.driver.simSettings.mutableText) {
+			assemblyLine = {pc: pc, mCode: instruction.mCode, basicCode: instruction.basicCode, assemblyViewLine: instruction.assemblyViewLine, sourceLine: instruction.sourceLine, sourcePath: instruction.sourcePath};
+		} else {
+			let instInfo = simulator.driver.getCurrentInstruction();
+			assemblyLine = {pc: instInfo.pc, mCode: instInfo.mcode, basicCode: instInfo.basicCode, assemblyViewLine: 0, sourceLine: 0, sourcePath: "unkown"};
+			if (instruction) {
+				assemblyLine.assemblyViewLine = instruction.assemblyViewLine;
+				assemblyLine.sourceLine = instruction.sourceLine;
+				assemblyLine.sourcePath = instruction.sourcePath;
+			}
 		}
 		const lineadditive = 0;
 
