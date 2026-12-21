@@ -2,6 +2,7 @@
 * Fix activation for workspaces containing only .S files
 * Remove unused AppVeyor configuration
 * Stop ignoring the committed package-lock.json
+* CI: run lint and tests on Linux and Windows, cache npm and Gradle
 
 ## 1.9.2
 * Normalize all newlines in terminal output (#131)
