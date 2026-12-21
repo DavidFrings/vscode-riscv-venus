@@ -2,8 +2,33 @@ import * as assert from 'assert';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import simulator = require('../../runtime/riscvSimulator');
-import { VenusRuntime, VenusSettings } from '../../venusRuntime';
+import type { VenusRuntime, VenusSettings as VenusSettingsType } from '../../venusRuntime';
+
+// Loaded in suiteSetup, see loadVenus().
+let simulator: typeof import('../../runtime/riscvSimulator');
+let venusSettingsCtor: typeof import('../../venusRuntime').VenusSettings;
+let venusRuntimeCtor: typeof import('../../venusRuntime').VenusRuntime;
+
+// The Venus driver schedules an init timer (5 ms) when first loaded and that timer throws a
+// ClassCastException (no real DOM here). Left alone it fires during the test run and mocha reports
+// "Uncaught error outside test suite". Absorb exactly that one error while we load it.
+async function loadVenus() {
+  const listeners = process.listeners('uncaughtException');
+  process.removeAllListeners('uncaughtException');
+  const seen: Error[] = [];
+  const swallow = (e: Error) => { seen.push(e); };
+  process.on('uncaughtException', swallow);
+  try {
+    simulator = require('../../runtime/riscvSimulator');
+    ({ VenusSettings: venusSettingsCtor, VenusRuntime: venusRuntimeCtor } = require('../../venusRuntime'));
+    await new Promise(r => setTimeout(r, 100));
+  } finally {
+    process.removeListener('uncaughtException', swallow);
+    listeners.forEach(l => process.on('uncaughtException', l));
+  }
+  const unexpected = seen.filter(e => !/ClassCastException/.test(String(e && (e as any).message || e) + String(e && e.constructor && e.constructor.name)));
+  assert.deepStrictEqual(unexpected, []);
+}
 
 // Inline instead of a data file: loadProgram writes a temp file anyway, and src/test stays out of the .vsix.
 const CALLS = [
@@ -26,12 +51,12 @@ const CALLS = [
   '    ret',            // 17
   ''].join('\n');
 
-async function loadProgram(source: string, settings: Partial<VenusSettings> = {}): Promise<VenusRuntime> {
+async function loadProgram(source: string, settings: Partial<VenusSettingsType> = {}): Promise<VenusRuntime> {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'venus-')), 'test.s');
   fs.writeFileSync(file, source);
-  const rt = new VenusRuntime();
+  const rt = new venusRuntimeCtor();
   // the simulator settings are global, so always set mutableText explicitly
-  rt.assemble(file, 'test.s', Object.assign(new VenusSettings(), { mutableText: false }, settings));
+  rt.assemble(file, 'test.s', Object.assign(new venusSettingsCtor(), { mutableText: false }, settings));
   return rt;
 }
 
@@ -47,6 +72,8 @@ function nextEvent(rt: VenusRuntime, ...names: string[]): Promise<string> {
 const topLine = (rt: VenusRuntime) => rt.stack(0, 0).frames[0].line;
 
 suite('VenusRuntime call stack', () => {
+  suiteSetup(async function () { this.timeout(30000); await loadVenus(); });
+
   test('table basicCode equals disassembly for every instruction', async () => {
     const rt = await loadProgram(CALLS);
     const table = rt.getPcToAssemblyLine();

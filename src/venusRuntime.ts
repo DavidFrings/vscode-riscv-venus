@@ -525,10 +525,10 @@ export class VenusRuntime extends EventEmitter {
 		this.updateStack();
 	}
 
-	private static readonly CALL_REGEX = /jalr?\sx1/;
+	private static readonly callRegex = /jalr?\sx1/;
 
 	private updateStack() {
-		const jumpRegex = VenusRuntime.CALL_REGEX;
+		const jumpRegex = VenusRuntime.callRegex;
 
 		let pc = simulator.driver.sim.getPC();
 		let instruction = this.pcToAssemblyLine.get(pc);
