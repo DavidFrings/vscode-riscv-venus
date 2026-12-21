@@ -27,4 +27,13 @@ suite('SevenSegBoard and Robot throttling', () => {
     assert.doesNotThrow(() => ui.flush());
     ui.dispose();
   });
+
+  test('robot resetLedMatrix sends the cleared state immediately', () => {
+    const ui = VenusRobotUI.createNewInstance(vscode.Uri.file('/'));
+    let sent = 0;
+    (ui as any)._update = () => { sent++; };
+    ui.resetLedMatrix();
+    assert.strictEqual(sent, 1);
+    ui.dispose();
+  });
 });

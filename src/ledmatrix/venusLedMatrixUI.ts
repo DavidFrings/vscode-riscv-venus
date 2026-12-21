@@ -168,6 +168,7 @@ export class VenusLedMatrixUI {
 
 	public resetLedMatrix() {
 		VenusLedMatrixUI._uiState.getLedMatrix().resetMatrix();
+		this._throttle.schedule();
 		this._throttle.flush();
 	}
 }

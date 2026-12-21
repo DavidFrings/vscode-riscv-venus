@@ -44,4 +44,13 @@ suite('LedMatrix', () => {
     assert.doesNotThrow(() => ui.flush());
     VenusLedMatrixUI.instance?.dispose();
   });
+
+  test('resetLedMatrix sends the cleared state immediately', () => {
+    const { ui } = newUi();
+    let sent = 0;
+    (ui as any)._update = () => { sent++; };
+    ui.resetLedMatrix();
+    assert.strictEqual(sent, 1);
+    ui.dispose();
+  });
 });
