@@ -44,7 +44,8 @@ export function activate(context: vscode.ExtensionContext) {
 		const result = await vscode.window.showQuickPick(['hex', 'decimal', 'ascii', 'binary'], {
 			placeHolder: "hex, decimal, ascii, or binary",
 		});
-		await vscode.workspace.getConfiguration('riscv-venus').update('variableFormat', result, false)
+		if (result === undefined) { return; }
+		await vscode.workspace.getConfiguration('riscv-venus').update('variableFormat', result, vscode.workspace.workspaceFolders?.length ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global)
 		return vscode.window.showInformationMessage(`Changed Variable Format to ${result}`)
 	}));
 
