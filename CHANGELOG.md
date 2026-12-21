@@ -1,3 +1,6 @@
+## Unreleased
+* Group commands under the Venus category, remove template "Activate Extension" command
+
 ## 1.9.2
 * Normalize all newlines in terminal output (#131)
 * Fix build/release pipeline (Java 8 for Gradle, drop unavailable kotlinx-nodejs)
