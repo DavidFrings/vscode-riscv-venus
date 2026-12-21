@@ -7,6 +7,7 @@ import type { VenusRuntime, VenusSettings as VenusSettingsType } from '../../ven
 // Loaded in suiteSetup, see loadVenus().
 let simulator: typeof import('../../runtime/riscvSimulator');
 let venusSettingsCtor: typeof import('../../venusRuntime').VenusSettings;
+let instructionsPerSlice: typeof import('../../venusRuntime').instructionsPerSlice;
 let venusRuntimeCtor: typeof import('../../venusRuntime').VenusRuntime;
 
 // The Venus driver schedules an init timer (5 ms) when first loaded and that timer throws a
@@ -20,8 +21,9 @@ async function loadVenus() {
   process.on('uncaughtException', swallow);
   try {
     simulator = require('../../runtime/riscvSimulator');
-    ({ VenusSettings: venusSettingsCtor, VenusRuntime: venusRuntimeCtor } = require('../../venusRuntime'));
-    await new Promise(r => setTimeout(r, 100));
+    ({ VenusSettings: venusSettingsCtor, VenusRuntime: venusRuntimeCtor, instructionsPerSlice } = require('../../venusRuntime'));
+    // wait for the init-timer error (up to ~1 s); this Pi can be slow
+    for (let i = 0; i < 40 && seen.length === 0; i++) { await new Promise(r => setTimeout(r, 25)); }
   } finally {
     process.removeListener('uncaughtException', swallow);
     listeners.forEach(l => process.on('uncaughtException', l));
@@ -51,9 +53,12 @@ const CALLS = [
   '    ret',            // 17
   ''].join('\n');
 
+let lastFile = '';
+
 async function loadProgram(source: string, settings: Partial<VenusSettingsType> = {}): Promise<VenusRuntime> {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'venus-')), 'test.s');
   fs.writeFileSync(file, source);
+  lastFile = file;
   const rt = new venusRuntimeCtor();
   // the simulator settings are global, so always set mutableText explicitly
   rt.assemble(file, 'test.s', Object.assign(new venusSettingsCtor(), { mutableText: false }, settings));
@@ -62,12 +67,15 @@ async function loadProgram(source: string, settings: Partial<VenusSettingsType> 
 
 function nextEvent(rt: VenusRuntime, ...names: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => { off(); reject(new Error('timeout waiting for ' + names)); }, 10000);
+    const timer = setTimeout(() => { off(); reject(new Error('timeout waiting for ' + names)); }, 25000);
     const handlers = names.map(n => [n, () => { off(); resolve(n); }] as const);
     const off = () => { clearTimeout(timer); handlers.forEach(([n, h]) => rt.removeListener(n, h)); };
     handlers.forEach(([n, h]) => rt.once(n, h));
   });
 }
+
+const LOOP = ['main:', '    li t0, 20000', 'loop:', '    addi t0, t0, -1', '    bne t0, x0, loop', '    li a0, 10', '    ecall', ''].join('\n');
+const ENDLESS = 'main:\n    j main\n';
 
 const topLine = (rt: VenusRuntime) => rt.stack(0, 0).frames[0].line;
 
@@ -137,3 +145,59 @@ suite('VenusRuntime call stack', () => {
   });
 });
 const EXPECTED: any[] = [[["addi x2 x2 -4",8],["jal x1 24",2]],[["sw x1 0(x2)",9],["jal x1 24",2]],[["jal x1 16",10],["jal x1 24",2]],[["jalr x0 x1 0",15],["jal x1 16",10],["jal x1 24",2]],[["lw x1 0(x2)",11],["jal x1 24",2]],[["addi x2 x2 4",12],["jal x1 24",2]],[["jalr x0 x1 0",13],["jal x1 24",2]],[["auipc x5 0",3]],[["addi x5 x5 48",3]],[["jalr x1 x5 0",4]],[["jalr x0 x1 0",17],["jalr x1 x5 0",4]],[["addi x10 x0 10",5]],[["ecall",6]],[["error",0]]];
+
+suite('VenusRuntime run loop', () => {
+  suiteSetup(async function () { this.timeout(30000); await loadVenus(); });
+
+  test('instructionsPerSlice', () => {
+    assert.strictEqual(instructionsPerSlice(0), Infinity);
+    assert.strictEqual(instructionsPerSlice(-5), Infinity);
+    assert.strictEqual(instructionsPerSlice(10000), 100);
+    assert.strictEqual(instructionsPerSlice(50), 1);
+    assert.strictEqual(instructionsPerSlice(250000), 2500);
+  });
+
+  test('unlimited run reaches end', async function () {
+    this.timeout(30000);
+    const rt = await loadProgram(LOOP, { maxInstructionsPerSecond: 0, maxSteps: -1 });
+    const done = nextEvent(rt, 'end');
+    rt.start(false);
+    assert.strictEqual(await done, 'end');
+  });
+
+  test('limited run reaches end', async function () {
+    this.timeout(30000);
+    const rt = await loadProgram(LOOP, { maxInstructionsPerSecond: 10000, maxSteps: -1 });
+    const done = nextEvent(rt, 'end');
+    rt.start(false);
+    assert.strictEqual(await done, 'end');
+  });
+
+  test('pause stops an unlimited run', async () => {
+    const rt = await loadProgram(ENDLESS, { maxInstructionsPerSecond: 0, maxSteps: -1 });
+    rt.start(false);
+    await new Promise(r => setTimeout(r, 200));
+    const paused = nextEvent(rt, 'stopOnStep');
+    rt.run();
+    assert.strictEqual(await paused, 'stopOnStep');
+  });
+
+  test('breakpoint in loop stops at it', async () => {
+    const rt = await loadProgram(LOOP, { maxInstructionsPerSecond: 0, maxSteps: -1 });
+    rt.setBreakPoint(lastFile, 4);
+    const hit = nextEvent(rt, 'stopOnBreakpoint', 'end');
+    rt.start(false);
+    assert.strictEqual(await hit, 'stopOnBreakpoint');
+    assert.strictEqual(topLine(rt), 4);
+  });
+
+  test('maxSteps still stops an endless loop', async function () {
+    this.timeout(30000);
+    const rt = await loadProgram(ENDLESS, { maxInstructionsPerSecond: 0, maxSteps: 5000 });
+    const done = nextEvent(rt, 'end', 'stopOnStep');
+    rt.start(false);
+    // the step-limit error ends the run via runEnd(), which reports a stop, as before
+    assert.strictEqual(await done, 'stopOnStep');
+    await loadProgram(ENDLESS, { maxSteps: -1 }); // simulator settings are global
+  });
+});
