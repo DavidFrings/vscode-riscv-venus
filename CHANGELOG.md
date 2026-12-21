@@ -9,6 +9,7 @@
 * Set Variable Format: ignore cancel, work without an open folder
 * Group commands under the Venus category, remove template "Activate Extension" command
 * Venus Options: add Terminal, icons, expand Views by default
+* Throttle LED matrix, 7-segment and robot view updates to reduce UI freezes (#107)
 
 ## 1.9.2
 * Normalize all newlines in terminal output (#131)
