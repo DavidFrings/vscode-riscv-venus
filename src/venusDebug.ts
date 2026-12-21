@@ -124,21 +124,26 @@ export class VenusDebugSession extends LoggingDebugSession {
 		// setup event handlers
 		// Can listen to this events with DebugAdapterTracker: https://code.visualstudio.com/api/references/vscode-api#DebugAdapterTracker
 		this._runtime.on('stopOnEntry', () => {
+			this.flushViews();
 			this.updateAssemblyViewDecorator();
 			this.sendEvent(new StoppedEvent('entry', VenusDebugSession._threadId));
 		});
 		this._runtime.on('stopOnStep', () => {
+			this.flushViews();
 			this.updateAssemblyViewDecorator();
 			this.sendEvent(new StoppedEvent('step', VenusDebugSession._threadId));
 		});
 		this._runtime.on('stopOnBreakpoint', () => {
+			this.flushViews();
 			this.updateAssemblyViewDecorator();
 			this.sendEvent(new StoppedEvent('breakpoint', VenusDebugSession._threadId));
 		});
 		this._runtime.on('stopOnDataBreakpoint', () => {
+			this.flushViews();
 			this.sendEvent(new StoppedEvent('data breakpoint', VenusDebugSession._threadId));
 		});
 		this._runtime.on('stopOnException', () => {
+			this.flushViews();
 			this.sendEvent(new StoppedEvent('exception', VenusDebugSession._threadId));
 		});
 		this._runtime.on('breakpointValidated', (bp: VenusBreakpoint) => {
@@ -161,6 +166,7 @@ export class VenusDebugSession extends LoggingDebugSession {
 			this.sendEvent(e);
 		});
 		this._runtime.on('end', () => {
+			this.flushViews();
 			this.sendEvent(new TerminatedEvent());
 		});
 	}
@@ -683,6 +689,13 @@ export class VenusDebugSession extends LoggingDebugSession {
 
 	private createSource(filePath: string): Source {
 		return new Source(basename(filePath), this.convertDebuggerPathToClient(filePath), undefined, undefined, 'venus-adapter-data');
+	}
+
+	/** Sends any throttled view updates now, so views are current whenever execution stops. */
+	private flushViews(): void {
+		VenusLedMatrixUI.getInstance().flush();
+		VenusSevenSegBoardUI.getInstance().flush();
+		VenusRobotUI.getInstance().flush();
 	}
 
 	private async resetViews() {
