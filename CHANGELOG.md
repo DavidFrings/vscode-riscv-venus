@@ -7,6 +7,7 @@
 * Publish to Open VSX via trusted publishing
 * Ship ThirdPartyNotices.txt in the extension package
 * Set Variable Format: ignore cancel, work without an open folder
+* Group commands under the Venus category, remove template "Activate Extension" command
 
 ## 1.9.2
 * Normalize all newlines in terminal output (#131)
