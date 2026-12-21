@@ -87,7 +87,7 @@
 		"onCommand:extension.riscv-venus.getProgramName",
 		"onCommand:riscv-venus.activate",
 		"onLanguage:riscv",
-		"workspaceContains:**/*.{s, S}"
+		"workspaceContains:**/*.{s,S}"
 	],
 	"contributes": {
 		"configuration": {
