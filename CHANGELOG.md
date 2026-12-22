@@ -14,6 +14,7 @@
 * LED Matrix, Robot and Seven Segment Board open on their first ecall (`riscv-venus.openViewsOnEcall`).
 * The Venus Terminal closes when you edit a RISC-V file while no program runs (`riscv-venus.closeTerminalOnEdit`).
 * Walkthrough "Get started with RISC-V Venus".
+* Views share one base class and use a Content Security Policy.
 
 ## 1.9.3
 * Publish to Open VSX via trusted publishing
