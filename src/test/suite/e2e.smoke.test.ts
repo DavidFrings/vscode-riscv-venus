@@ -5,11 +5,11 @@ import { resetSimulatorDefaults, startSession, TestSession, writeProgram } from 
 suite('E2E harness', () => {
   let current: TestSession | undefined;
 
-  setup(() => resetSimulatorDefaults());
+  setup(async () => { await resetSimulatorDefaults(); });
   teardown(async () => {
     await current?.stop();
     current = undefined;
-    resetSimulatorDefaults();
+    await resetSimulatorDefaults();
   });
 
   test('smoke: program runs to terminated', async function () {
@@ -21,9 +21,8 @@ suite('E2E harness', () => {
   test('events before wait are not lost', async function () {
     this.timeout(90000);
     current = await startSession(writeProgram('li a0, 10\necall\n'), { stopOnEntry: true });
-    await current.waitFor('stopped', b => b.reason === 'entry');
-    // the entry stop is long recorded; a later wait must still resolve from the buffer
-    await current.waitFor('stopped', b => b.reason === 'entry', 1000);
+    await current.stop(); // terminate first; the entry stop is then only in the buffer
+    await current.waitFor('stopped', b => b.reason === 'entry', 20000);
   });
 
   test('teardown stops a running session', async function () {

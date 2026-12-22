@@ -89,6 +89,8 @@ export async function startSession(program: string, extra: Partial<vscode.DebugC
     if (!ok || !session) { throw new Error('startDebugging failed for ' + program); }
   } catch (e) {
     started.dispose(); ended.dispose();
+    // never leave a launched session without an owner
+    if (session) { try { await vscode.debug.stopDebugging(session); } catch { /* best effort */ } }
     throw e;
   }
   started.dispose();
@@ -147,10 +149,20 @@ export async function register(s: TestSession, name: string): Promise<string> {
   throw new Error('register not found: ' + name);
 }
 
-/** The simulator is global state shared across sessions; put it back to the package.json defaults. */
-export function resetSimulatorDefaults(): void {
-  const { driver } = require('../../../runtime/riscvSimulator');
-  Object.assign(driver.simSettings, {
-    mutableText: true, ecallOnlyExit: false, setRegesOnInit: true, maxSteps: -1, allowAccessBtnStackHeap: false,
-  });
+/**
+ * Clears every `riscv-venus.*` override so the next launch re-applies the package.json defaults.
+ * The adapter runs from the webpack bundle (dist/extension.js), a different module instance than the one tests
+ * require from out/, and applySettings() reads these values at every launch, so configuration is the only reach.
+ * Async because configuration updates are. Call between sessions: a change makes a live session send a
+ * 'settings changed' stop.
+ */
+export async function resetSimulatorDefaults(): Promise<void> {
+  const cfg = vscode.workspace.getConfiguration('riscv-venus');
+  const keys = Object.keys(require('../../../../package.json').contributes.configuration.properties)
+    .map(k => k.replace(/^riscv-venus\./, ''));
+  for (const key of keys) {
+    const i = cfg.inspect(key);
+    if (i?.globalValue !== undefined) { await cfg.update(key, undefined, vscode.ConfigurationTarget.Global); }
+    if (i?.workspaceValue !== undefined) { await cfg.update(key, undefined, vscode.ConfigurationTarget.Workspace); }
+  }
 }
