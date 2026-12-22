@@ -1,0 +1,156 @@
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import * as vscode from 'vscode';
+
+export interface DapEvent { event: string; body: any; }
+
+export interface TestSession {
+  session: vscode.DebugSession;
+  events: DapEvent[];
+  /** Resolves with the body of the first recorded or future event that matches. */
+  waitFor(event: string, pred?: (body: any) => boolean, timeoutMs?: number): Promise<any>;
+  stop(): Promise<void>;
+}
+
+const THREAD_ID = 1;
+// First event of a new session: the test host may stall ~15 s before the launch.
+const DEFAULT_TIMEOUT_MS = 45000;
+
+// Events per session, keyed by the unique configuration name.
+const recorded = new Map<string, DapEvent[]>();
+const listeners = new Set<() => void>();
+let trackerRegistered = false;
+
+function registerTracker() {
+  if (trackerRegistered) { return; }
+  trackerRegistered = true;
+  vscode.debug.registerDebugAdapterTrackerFactory('venus', {
+    createDebugAdapterTracker(session) {
+      const events: DapEvent[] = [];
+      recorded.set(session.name, events);
+      return {
+        onDidSendMessage(m: any) {
+          if (m && m.type === 'event') {
+            events.push({ event: m.event, body: m.body });
+            listeners.forEach(l => l());
+          }
+        },
+      };
+    },
+  });
+}
+
+let counter = 0;
+let firstLaunchDone = false;
+
+// The first launch loads the Venus driver, whose 5 ms init timer throws a ClassCastException
+// (no real DOM here; pre-existing). Absorb exactly that error, like runtime.test.ts does, so it does not fail a test.
+async function absorbingInitError<T>(fn: () => Promise<T>): Promise<T> {
+  if (firstLaunchDone) { return fn(); }
+  firstLaunchDone = true;
+  const saved = process.listeners('uncaughtException');
+  process.removeAllListeners('uncaughtException');
+  const seen: any[] = [];
+  const swallow = (e: any) => { seen.push(e); };
+  process.on('uncaughtException', swallow);
+  try {
+    const result = await fn();
+    for (let i = 0; i < 40 && seen.length === 0; i++) { await sleep(25); }
+    return result;
+  } finally {
+    process.removeListener('uncaughtException', swallow);
+    saved.forEach(l => process.on('uncaughtException', l));
+    const unexpected = seen.filter(e => !/ClassCastException/.test(String(e?.message ?? e) + String(e?.constructor?.name)));
+    if (unexpected.length) { throw unexpected[0]; }
+  }
+}
+
+export function writeProgram(source: string, name = 'test.s'): string {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'venus-e2e-')), name);
+  fs.writeFileSync(file, source);
+  return file;
+}
+
+function sleep(ms: number) { return new Promise(r => setTimeout(r, ms)); }
+
+export async function startSession(program: string, extra: Partial<vscode.DebugConfiguration> = {}): Promise<TestSession> {
+  registerTracker();
+  const name = `test-${process.pid}-${++counter}`;
+  const config: vscode.DebugConfiguration = {
+    type: 'venus', request: 'launch', name, program, stopOnEntry: false, ...extra,
+  };
+  let session: vscode.DebugSession | undefined;
+  const started = vscode.debug.onDidStartDebugSession(s => { if (s.name === name) { session = s; } });
+  let terminated = false;
+  const ended = vscode.debug.onDidTerminateDebugSession(s => { if (s.name === name) { terminated = true; listeners.forEach(l => l()); } });
+  try {
+    const ok = await absorbingInitError(async () => vscode.debug.startDebugging(undefined, config));
+    if (!ok || !session) { throw new Error('startDebugging failed for ' + program); }
+  } catch (e) {
+    started.dispose(); ended.dispose();
+    throw e;
+  }
+  started.dispose();
+  const s = session;
+  const events = recorded.get(name) ?? [];
+
+  const waitFor: TestSession['waitFor'] = (event, pred = () => true, timeoutMs = DEFAULT_TIMEOUT_MS) =>
+    new Promise((resolve, reject) => {
+      const find = () => events.find(e => e.event === event && pred(e.body));
+      const done = (fn: () => void) => { clearTimeout(timer); listeners.delete(check); fn(); };
+      const check = () => {
+        const hit = find();
+        if (hit) { done(() => resolve(hit.body)); }
+      };
+      const timer = setTimeout(() => done(() => reject(new Error(
+        `timeout after ${timeoutMs} ms waiting for '${event}'; saw: ${events.map(e => e.event + (e.body?.reason ? ':' + e.body.reason : '')).join(', ')}`))), timeoutMs);
+      listeners.add(check);
+      check();
+    });
+
+  return {
+    session: s,
+    events,
+    waitFor,
+    async stop() {
+      if (!terminated) {
+        await vscode.debug.stopDebugging(s);
+        for (let i = 0; i < 400 && !terminated; i++) { await sleep(50); }
+        if (!terminated) { throw new Error('session did not terminate within 20 s'); }
+      }
+      ended.dispose();
+      recorded.delete(name);
+    },
+  };
+}
+
+async function frames(s: TestSession) {
+  const st = await s.session.customRequest('stackTrace', { threadId: THREAD_ID });
+  return st.stackFrames as { id: number; name: string; line: number }[];
+}
+
+export async function stackTop(s: TestSession): Promise<{ line: number, name: string }> {
+  const top = (await frames(s))[0];
+  return { line: top.line, name: top.name };
+}
+
+/** Value string of a register (e.g. 'a0') in the first scope of the top frame. */
+export async function register(s: TestSession, name: string): Promise<string> {
+  const top = (await frames(s))[0];
+  const { scopes } = await s.session.customRequest('scopes', { frameId: top.id });
+  for (const scope of scopes) {
+    const { variables } = await s.session.customRequest('variables', { variablesReference: scope.variablesReference });
+    const v = variables.find((x: any) => x.name === name);
+    if (v) { return v.value; }
+  }
+  throw new Error('register not found: ' + name);
+}
+
+/** The simulator is global state shared across sessions; put it back to the package.json defaults. */
+export function resetSimulatorDefaults(): void {
+  const { driver } = require('../../../runtime/riscvSimulator');
+  Object.assign(driver.simSettings, {
+    mutableText: true, ecallOnlyExit: false, setRegesOnInit: true, maxSteps: -1, allowAccessBtnStackHeap: false,
+  });
+}
