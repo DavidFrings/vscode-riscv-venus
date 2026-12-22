@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import type { VenusRuntime, VenusSettings as VenusSettingsType } from '../../venusRuntime';
+import { toPosixPath } from '../../venusHelpers';
 
 // Loaded in suiteSetup, see loadVenus().
 let simulator: typeof import('../../runtime/riscvSimulator');
@@ -193,7 +194,8 @@ suite('VenusRuntime run loop', () => {
 
   test('breakpoint in loop stops at it', async () => {
     const rt = await loadProgram(LOOP, { maxInstructionsPerSecond: 0, maxSteps: -1 });
-    rt.setBreakPoint(lastFile, 4);
+    // the runtime keys breakpoints by POSIX path, like setBreakPointsRequest in venusDebug.ts
+    rt.setBreakPoint(toPosixPath(lastFile), 4);
     const hit = nextEvent(rt, 'stopOnBreakpoint', 'end');
     rt.start(false);
     assert.strictEqual(await hit, 'stopOnBreakpoint');
