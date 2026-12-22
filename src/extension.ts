@@ -20,6 +20,7 @@ import { VenusMenuProvider } from './menu/venusMenu';
 import { AssemblyView } from './assemblyView';
 import { registerCloseTerminalOnEdit } from './terminal/closeOnEdit';
 import { registerVenusDiagnostics } from './diagnostics/venusDiagnostics';
+import { REGISTER_FORMATS, REGISTER_FORMAT_LABELS } from './registerFormat';
 
 /*
  * The compile time flag 'runMode' controls how the debug adapter is run.
@@ -43,13 +44,21 @@ export function activate(context: vscode.ExtensionContext) {
 	}));
 
 	context.subscriptions.push(vscode.commands.registerCommand('riscv-venus.setVariableFormat', async config => {
-		const result = await vscode.window.showQuickPick(['hex', 'decimal', 'ascii', 'binary'], {
-			placeHolder: "hex, decimal, ascii, or binary",
+		const result = await vscode.window.showQuickPick([...REGISTER_FORMATS], {
+			placeHolder: REGISTER_FORMATS.join(', '),
 		});
 		if (result === undefined) { return; }
-		await vscode.workspace.getConfiguration('riscv-venus').update('variableFormat', result, vscode.workspace.workspaceFolders?.length ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global)
+		await setVariableFormat(result);
 		return vscode.window.showInformationMessage(`Changed Variable Format to ${result}`)
 	}));
+	for (const format of REGISTER_FORMATS) {
+		context.subscriptions.push(vscode.commands.registerCommand(`riscv-venus.variableFormat.${format}`, () => setVariableFormat(format)));
+	}
+	context.subscriptions.push(vscode.commands.registerCommand('riscv-venus.cycleVariableFormat', () => {
+		const current = REGISTER_FORMATS.indexOf(vscode.workspace.getConfiguration('riscv-venus').get('variableFormat') as any);
+		return setVariableFormat(REGISTER_FORMATS[(current + 1) % REGISTER_FORMATS.length]);
+	}));
+	registerFormatStatusBar(context);
 
 	context.subscriptions.push(vscode.commands.registerCommand('riscv-venus.openLedMatrixUI', async config => {
 		VenusLedMatrixUI.getInstance().show();
@@ -170,6 +179,31 @@ export function deactivate() {
 		false);
 
 	venusTerminal.dispose();
+}
+
+/** Writes the register format where it is set now (workspace if overridden there, else global), so the change is not shadowed. */
+function setVariableFormat(format: string) {
+	const cfg = vscode.workspace.getConfiguration('riscv-venus');
+	const target = cfg.inspect('variableFormat')?.workspaceValue !== undefined ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+	return cfg.update('variableFormat', format, target);
+}
+
+/** Status bar item with the register format, shown while a Venus debug session exists; a click cycles the format. */
+function registerFormatStatusBar(context: vscode.ExtensionContext) {
+	const item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left);
+	item.command = 'riscv-venus.cycleVariableFormat';
+	item.tooltip = 'Register format (click to change)';
+	const sessions = new Set<string>();
+	const update = () => {
+		const format = String(vscode.workspace.getConfiguration('riscv-venus').get('variableFormat'));
+		item.text = `$(symbol-numeric) ${REGISTER_FORMAT_LABELS[format] ?? format}`;
+		if (sessions.size) { item.show(); } else { item.hide(); }
+	};
+	context.subscriptions.push(item,
+		vscode.debug.onDidStartDebugSession(s => { if (s.type === 'venus') { sessions.add(s.id); update(); } }),
+		vscode.debug.onDidTerminateDebugSession(s => { sessions.delete(s.id); update(); }),
+		vscode.workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration('riscv-venus.variableFormat')) { update(); } }));
+	update();
 }
 
 class VenusConfigurationProvider implements vscode.DebugConfigurationProvider {

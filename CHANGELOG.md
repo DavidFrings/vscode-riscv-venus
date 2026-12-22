@@ -1,4 +1,5 @@
 ## Unreleased
+* Register format: new Unsigned format, switch it in the status bar or the Variables context menu; changing it no longer pauses the program
 * Memory view: hexdump-style Value (right-aligned unsigned number) and ASCII columns instead of Content
 * Venus Options: clearer icons (list-tree, lightbulb, database, circuit-board, robot, output)
 * Diagnostics: report every assembler error and undefined label, not just the first

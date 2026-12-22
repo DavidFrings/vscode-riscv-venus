@@ -5,7 +5,7 @@
 import {
 	Logger, logger,
 	LoggingDebugSession,
-	InitializedEvent, TerminatedEvent, StoppedEvent, BreakpointEvent, OutputEvent,
+	InitializedEvent, TerminatedEvent, StoppedEvent, BreakpointEvent, OutputEvent, InvalidatedEvent,
 	ProgressStartEvent, ProgressUpdateEvent, ProgressEndEvent,
 	Thread, StackFrame, Scope, Source, Handles, Breakpoint, Variable, ContinuedEvent
 } from '@vscode/debugadapter';
@@ -24,6 +24,7 @@ import { MemoryUI } from './memoryui/memoryUI';
 import { venusTerminal } from './terminal/venusTerminal';
 import { JsonObjectExpression } from 'typescript';
 import { Subject } from 'await-notify';
+import { formatRegister, parseRegister } from './registerFormat';
 
 const riscvAsmScheme = 'venus_asm';
 
@@ -104,6 +105,9 @@ export class VenusDebugSession extends LoggingDebugSession {
 	//private _isLongrunning = new Map<number, boolean>();
 
 	private _reportProgress = false;
+	private _supportsInvalidated = false;
+	/** True while the program is paused (after a 'stopped' event, until the next run or step request). */
+	private _stopped = false;
 	private _progressId = 10000;
 	private _cancelledProgressId: string | undefined = undefined;
 	private _isProgressCancellable = true;
@@ -121,7 +125,12 @@ export class VenusDebugSession extends LoggingDebugSession {
 		this._runtime = new VenusRuntime();
 
 		workspace.onDidChangeConfiguration(e => {
-			if (e != null) {
+			if (e.affectsConfiguration('riscv-venus.variableFormat')) {
+				// only a display change: refresh the shown values, never pause a running program
+				if (this._stopped) {
+					this.sendEvent(this._supportsInvalidated ? new InvalidatedEvent(['variables']) : new StoppedEvent('settings changed', VenusDebugSession._threadId));
+				}
+			} else if (e != null) {
 				this.sendEvent(new StoppedEvent('settings changed', VenusDebugSession._threadId));
 			}
 		});
@@ -185,6 +194,7 @@ export class VenusDebugSession extends LoggingDebugSession {
 		if (args.supportsProgressReporting) {
 			this._reportProgress = true;
 		}
+		this._supportsInvalidated = args.supportsInvalidatedEvent === true;
 
 		// build and return the capabilities of this debug adapter:
 		response.body = response.body || {};
@@ -427,16 +437,7 @@ export class VenusDebugSession extends LoggingDebugSession {
 
 	protected setVariableRequest(response: DebugProtocol.SetVariableResponse, args: DebugProtocol.SetVariableArguments, request?: DebugProtocol.Request): void {
 		if (args.name.startsWith("x")) {
-			let format = workspace.getConfiguration('riscv-venus').get('variableFormat');
-			var parsedInt = NaN;
-
-			if (format === "binary") {
-				parsedInt = parseInt(args.value, 2);
-			} else if (format === "ascii") {
-				parsedInt = args.value.charCodeAt(0);
-			} else {
-				parsedInt = parseInt(args.value);
-			}
+			var parsedInt = parseRegister(args.value, String(workspace.getConfiguration('riscv-venus').get('variableFormat')));
 
 			if (Number.isInteger(parsedInt)) {
 				this._runtime.setRegister(parseInt(args.name.replace(new RegExp("\s(.*)", "i"), "").replace("x", "")), parsedInt);
@@ -452,16 +453,7 @@ export class VenusDebugSession extends LoggingDebugSession {
 				response.message = "The specified value for register could not be interpreted as an float";
 			}
 		} else if (args.name.startsWith("m")) {
-			let format = workspace.getConfiguration('riscv-venus').get('variableFormat');
-			var parsedInt = NaN;
-
-			if (format === "binary") {
-				parsedInt = parseInt(args.value, 2);
-			} else if (format === "ascii") {
-				parsedInt = args.value.charCodeAt(0);
-			} else {
-				parsedInt = parseInt(args.value);
-			}
+			var parsedInt = parseRegister(args.value, String(workspace.getConfiguration('riscv-venus').get('variableFormat')));
 
 			if (Number.isInteger(parsedInt)) {
 				let name = args.name.split(/ /)
@@ -477,6 +469,17 @@ export class VenusDebugSession extends LoggingDebugSession {
 		if (response.success) {
 			this.sendEvent(new StoppedEvent('setVariable', VenusDebugSession._threadId));
 		}
+	}
+
+	public sendEvent(event: DebugProtocol.Event): void {
+		if (event.event === 'stopped') { this._stopped = true; }
+		if (event.event === 'terminated') { this._stopped = false; }
+		super.sendEvent(event);
+	}
+
+	protected dispatchRequest(request: DebugProtocol.Request): void {
+		if (['continue', 'next', 'stepIn', 'stepOut', 'stepBack', 'reverseContinue', 'pause'].includes(request.command)) { this._stopped = false; }
+		super.dispatchRequest(request);
 	}
 
 	protected continueRequest(response: DebugProtocol.ContinueResponse, args: DebugProtocol.ContinueArguments): void {
@@ -754,49 +757,8 @@ export class VenusDebugSession extends LoggingDebugSession {
 	 * @returns The formated value as string
 	 */
 	private getFormatFunction(): (para: number) => string{
-		let format = workspace.getConfiguration('riscv-venus').get('variableFormat');
-		let formatFunction: (para: number) => string;
-		switch (format) {
-			case "hex": {
-				formatFunction = (para: number) => {
-					return "0x" + ((para >>> 0).toString(16).toUpperCase().padStart(8, '0'));
-				};
-				break;
-			}
-			case "binary": {
-				formatFunction = (para: number) => {
-					return ((para >>> 0).toString(2).padStart(32, '0'));
-				};
-				break;
-			}
-			case "decimal": {
-				formatFunction = (para: number) => {
-					return para.toString(10);
-				};
-				break;
-			}
-			case "ascii": {
-				formatFunction = (para: number) => {
-					let binary = (para >>> 0).toString(2).padStart(32, '0');
-					// Split string into
-					let asciiBin = binary.match(/.{8}/g);
-					if (asciiBin != null) {
-						return String.fromCharCode(parseInt(asciiBin[0], 2)) + String.fromCharCode(parseInt(asciiBin[1], 2)) +
-							String.fromCharCode(parseInt(asciiBin[2], 2)) + String.fromCharCode(parseInt(asciiBin[3], 2));
-					}
-					return '';
-				};
-				break;
-			}
-			default: {
-				formatFunction = (para: number) => {
-					return "0x" + (para >>> 0).toString(16);
-				};
-				break;
-			}
-		}
-
-		return formatFunction;
+		const format = String(workspace.getConfiguration('riscv-venus').get('variableFormat'));
+		return (para: number) => formatRegister(para, format);
 	}
 
 	/**

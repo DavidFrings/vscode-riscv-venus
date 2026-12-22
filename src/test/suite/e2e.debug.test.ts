@@ -7,6 +7,17 @@ import { register, resetSimulatorDefaults, stackTop, startSession, TestSession, 
 const THREAD_ID = 1;
 const EXAMPLES = path.resolve(__dirname, '../../../examples');
 const cfg = () => vscode.workspace.getConfiguration('riscv-venus');
+const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+
+/** Sets an integer register through the DAP setVariable request, as the Variables view does. */
+async function setRegister(s: TestSession, name: string, value: string) {
+  const st = await s.session.customRequest('stackTrace', { threadId: THREAD_ID });
+  const { scopes } = await s.session.customRequest('scopes', { frameId: st.stackFrames[0].id });
+  const integer = scopes.find((x: any) => x.name === 'Integer');
+  const { variables } = await s.session.customRequest('variables', { variablesReference: integer.variablesReference });
+  const v = variables.find((x: any) => x.name.split(/[\s()]+/).includes(name));
+  return s.session.customRequest('setVariable', { variablesReference: integer.variablesReference, name: v.name, value });
+}
 
 /** The adapter prints program output and errors via console.log/warn/error; the terminal itself is not readable. */
 function captureOutput() {
@@ -129,6 +140,59 @@ suite('E2E: debugging', () => {
     await stopped(current, 'entry');
     await step(current, 'next');
     assert.strictEqual(await register(current, 'a0'), '42');
+  });
+
+  test('a register format change while running does not pause the program', async function () {
+    this.timeout(90000);
+    current = await startSession(writeProgram('main:\n  j main\n'));
+    await current.waitFor('initialized');
+    await sleep(1000);                                    // let the run loop start
+    const before = current.events.length;
+    await cfg().update('variableFormat', 'decimal', vscode.ConfigurationTarget.Global);
+    await sleep(2000);                                    // negative check: nothing may arrive
+    const after = current.events.slice(before).map(e => e.event + ':' + (e.body?.reason ?? ''));
+    assert.deepStrictEqual(after.filter(e => /^(stopped|invalidated|terminated)/.test(e)), [], 'got: ' + after.join(', '));
+  });
+
+  test('a register format change while stopped refreshes the variables in the new format', async function () {
+    this.timeout(90000);
+    current = await startSession(writeProgram('li a0, 65\nli a1, 10\necall\n'), { stopOnEntry: true });
+    await stopped(current, 'entry');
+    await step(current, 'next');
+    assert.strictEqual(await register(current, 'a0'), '0x00000041');
+    const stops = current.events.filter(e => e.event === 'stopped').length;
+    const invalidated = current.waitFor('invalidated', b => (b.areas ?? []).includes('variables'), 20000);
+    await cfg().update('variableFormat', 'binary', vscode.ConfigurationTarget.Global);
+    await invalidated;
+    assert.strictEqual(current.events.filter(e => e.event === 'stopped').length, stops, 'a format change must not send a stop');
+    assert.strictEqual(await register(current, 'a0'), '1000001'.padStart(32, '0'));
+  });
+
+  test('setVariable parses the value in the current format', async function () {
+    this.timeout(90000);
+    current = await startSession(writeProgram('li a0, 65\nli a1, 10\necall\n'), { stopOnEntry: true });
+    await stopped(current, 'entry');
+    const cases: [string, string, string][] = [
+      ['hex', '41', '0x00000041'],
+      ['hex', '0x7f', '0x0000007F'],
+      ['decimal', '-1', '-1'],
+      ['unsigned', '4294967295', '4294967295'],
+      ['binary', '101', '101'.padStart(32, '0')],
+      ['binary', '0x3', '11'.padStart(32, '0')],
+      ['ascii', 'A', '\u0000\u0000\u0000A'],
+    ];
+    const shown: string[] = [];
+    for (const [format, input] of cases) {
+      const invalidated = current.events.filter(e => e.event === 'invalidated').length;
+      if (cfg().get('variableFormat') !== format) {
+        await cfg().update('variableFormat', format, vscode.ConfigurationTarget.Global);
+        await current.waitFor('invalidated', () => current!.events.filter(e => e.event === 'invalidated').length > invalidated, 20000);
+      }
+      await setRegister(current, 'a0', input);
+      shown.push(await register(current, 'a0'));
+    }
+    assert.deepStrictEqual(shown, cases.map(c => c[2]));
+    await assert.rejects(setRegister(current, 'a0', ''), /could not be interpreted/);   // empty input in ascii
   });
 
   test('exit ecall with code 3 ends the session', async function () {

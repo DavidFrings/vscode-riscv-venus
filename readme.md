@@ -126,8 +126,10 @@ press enter.
 
 ![Register Changing](docs/registerchange.gif "Register Changing")
 
-To change to format of the registers, click on "Venus Options" or press `CTRL+P`
-and enter "Venus: Set Variable Format".
+To change the format of the registers (Hex, Dec, UDec, Bin, ASCII), click the
+format in the status bar while debugging, right-click a register and pick
+"Venus: Register Format", click on "Venus Options", or press `CTRL+P` and enter
+"Venus: Set Variable Format". Changing the format does not pause the program.
 
 ![Register Format](docs/registerformat.gif "Register Format")
 
