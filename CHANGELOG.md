@@ -11,6 +11,7 @@
 * Run programs much faster by default; new setting riscv-venus.maxInstructionsPerSecond restores the old pacing
 * Add unit and end-to-end tests for runtime, views, commands and debugging
 * Run button in the editor title for RISC-V files (`Venus: Run Current File`).
+* LED Matrix, Robot and Seven Segment Board open on their first ecall (`riscv-venus.openViewsOnEcall`).
 
 ## 1.9.3
 * Publish to Open VSX via trusted publishing

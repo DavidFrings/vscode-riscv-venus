@@ -66,22 +66,22 @@ export class VenusLedMatrixUI {
 		}
 	}
 
-	public show(column? : vscode.ViewColumn) {
+	public show(column? : vscode.ViewColumn, preserveFocus? : boolean) {
 		// If we already have a panel, show it.
 		if (VenusLedMatrixUI.instance?._panel) {
-			VenusLedMatrixUI.instance._panel.reveal();
+			VenusLedMatrixUI.instance._panel.reveal(undefined, preserveFocus);
 		} else {
-			this._addPanel(column);
+			this._addPanel(column, preserveFocus);
 		}
 	}
 
-	private _addPanel(column? : vscode.ViewColumn) {
+	private _addPanel(column? : vscode.ViewColumn, preserveFocus? : boolean) {
 
 		// Otherwise, create a new panel.
 		const panel = vscode.window.createWebviewPanel(
 			VenusLedMatrixUI.viewType,
 			'LED Matrix',
-			column ? column : vscode.ViewColumn.Beside,
+			{ viewColumn: column ? column : vscode.ViewColumn.Beside, preserveFocus: !!preserveFocus },
 			{
 				// Enable javascript in the webview
 				enableScripts: true,

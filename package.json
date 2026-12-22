@@ -137,6 +137,11 @@
 					"minimum": 0,
 					"description": "Maximum number of instructions executed per second while running. 0 = as fast as possible. 10000 matches the pacing of earlier versions."
 				},
+				"riscv-venus.openViewsOnEcall": {
+					"type": "boolean",
+					"default": true,
+					"description": "Open the LED Matrix, Robot or Seven Segment Board view automatically on the first ecall that uses it."
+				},
 				"riscv-venus.onlyShowUsedRegs": {
 					"type": "boolean",
 					"default": false,
