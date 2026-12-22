@@ -3,6 +3,9 @@
 	"displayName": "RISC-V Venus Simulator",
 	"version": "1.9.3",
 	"publisher": "hm",
+	"extensionPack": [
+		"sunshaoce.RISC-V"
+	],
 	"description": "RISC-V Venus Simulator embedded in VS Code",
 	"author": {
 		"name": "Munich University of Applied Sciences",
