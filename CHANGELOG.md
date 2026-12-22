@@ -12,6 +12,7 @@
 * Add unit and end-to-end tests for runtime, views, commands and debugging
 * Run button in the editor title for RISC-V files (`Venus: Run Current File`).
 * LED Matrix, Robot and Seven Segment Board open on their first ecall (`riscv-venus.openViewsOnEcall`).
+* Walkthrough "Get started with RISC-V Venus".
 
 ## 1.9.3
 * Publish to Open VSX via trusted publishing
