@@ -145,7 +145,7 @@
 				"riscv-venus.closeTerminalOnEdit": {
 					"type": "boolean",
 					"default": true,
-					"description": "Close the Venus Terminal when you start editing a RISC-V file while no program is running."
+					"description": "Close the Venus Terminal when you edit a RISC-V file while no Venus debug session is running. It opens again on the next start."
 				},
 				"riscv-venus.onlyShowUsedRegs": {
 					"type": "boolean",
