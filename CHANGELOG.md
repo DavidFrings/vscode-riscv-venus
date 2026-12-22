@@ -15,6 +15,7 @@
 * The Venus Terminal closes when you edit a RISC-V file while no program runs (`riscv-venus.closeTerminalOnEdit`).
 * Walkthrough "Get started with RISC-V Venus".
 * Views share one base class and use a Content Security Policy.
+* Robot and Seven Segment Board use the shared webview base class with a Content Security Policy.
 
 ## 1.9.3
 * Publish to Open VSX via trusted publishing
@@ -47,4 +48,3 @@
 
 ## 0.0.1-alpha
 * Very early preview, basic debugging and register view
-* Robot and Seven Segment Board use the shared webview base class with a Content Security Policy.
