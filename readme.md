@@ -20,9 +20,11 @@ Alternatively, you can install it via VS Code Quick Open (`CTRL+P`):
 
 ## Getting Started
 
-You can debug any assembler file you are editing. We recommend using the [RISC-V
-Support](https://marketplace.visualstudio.com/items?itemName=zhwu95.riscv)
-extension for syntax highlighting.
+You can debug any assembler file you are editing. Syntax highlighting is
+provided by the separate extension
+[RISC-V](https://open-vsx.org/extension/sunshaoce/RISC-V) by sunshaoce, which is
+installed automatically together with Venus. You can uninstall it; debugging
+works without it.
 
 Just start debugging with "Run and Debug" to debug the current file:
 
