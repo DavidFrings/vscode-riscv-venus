@@ -238,3 +238,20 @@ th.col-value, td.value { text-align: right; font-variant-numeric: tabular-nums; 
 }
 
 #empty { color: var(--vscode-descriptionForeground); }
+
+/* the cell editor: themed like the address field, inside the cell's box, so the row keeps its height and width */
+td input.edit {
+	box-sizing: border-box;
+	width: calc(100% + 8px);
+	min-width: 0;
+	height: 1.5em;
+	margin: 0 -4px;
+	padding: 0 3px;
+	font: inherit;
+	line-height: inherit;
+	vertical-align: top;
+}
+
+td.value input.edit { text-align: right; }
+/* the focus outline would hide the red border */
+td input.edit.invalid { outline-color: var(--vscode-inputValidation-errorBorder); }

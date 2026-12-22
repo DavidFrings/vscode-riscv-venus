@@ -410,6 +410,120 @@ suite('Memory view with a stub program', () => {
   });
 });
 
+suite('Memory view edits', () => {
+  // A stub driver backed by a byte map: a 16 byte program at 0, one data word at 0x10000000.
+  const simPath = require.resolve('../../runtime/riscvSimulator');
+  const uiPath = require.resolve('../../memoryui/memoryUI');
+  const saved = { sim: require.cache[simPath], ui: require.cache[uiPath] };
+  let memoryUi: typeof import('../../memoryui/memoryUI').MemoryUI;
+  const mem = new Map<number, number>();
+  const byte = (a: number) => mem.get(a) ?? 0;
+  let stopped = true;
+
+  suiteSetup(() => {
+    delete require.cache[uiPath];
+    require.cache[simPath] = { id: simPath, filename: simPath, loaded: true, exports: {
+      driver: {
+        sim: { linkedProgram: { prog: { textSize: 16, dataSize: 4 } }, getPC: () => 0, getHeapEnd: () => 0x10008000 },
+        getInstructions: () => [], getRegister: (id: number) => (id === 2 ? 0x7ffffff0 : 0),
+        loadByte: byte,
+        loadWord: (a: number) => byte(a) | byte(a + 1) << 8 | byte(a + 2) << 16 | byte(a + 3) << 24,
+        storeByte: (a: number, v: number) => { mem.set(a, v & 0xff); },
+      },
+      venus_main: { venusbackend: { riscv: { MemorySegments: { TEXT_BEGIN: 0, STATIC_BEGIN: 0x10000000, HEAP_BEGIN: 0x10008000, STACK_BEGIN: 0x7ffffff0 } } } },
+    } } as any;
+    memoryUi = require('../../memoryui/memoryUI').MemoryUI;
+    memoryUi.sessionStopped = () => stopped;
+  });
+
+  suiteTeardown(() => {
+    for (const [p, e] of [[simPath, saved.sim], [uiPath, saved.ui]] as const) {
+      if (e) { require.cache[p] = e; } else { delete require.cache[p]; }
+    }
+  });
+
+  let handler: (m: any) => void;
+  let posted: any[];
+  let orig: typeof vscode.window.createWebviewPanel;
+  const send = (msg: any) => {
+    posted.length = 0;
+    handler(msg);
+    return posted[posted.length - 1];
+  };
+  const row = (state: any, addr: number) => state.list.rows.find((r: any) => r.addr === addr);
+
+  setup(() => {
+    posted = [];
+    mem.clear();
+    for (let a = 0; a < 16; a++) { mem.set(a, 0x13); }
+    mem.set(0x10000000, 7);
+    stopped = true;
+    orig = vscode.window.createWebviewPanel;
+    (vscode.window as any).createWebviewPanel = () => ({
+      visible: true,
+      webview: {
+        html: '', cspSource: 'vscode-resource:', asWebviewUri: (u: vscode.Uri) => u,
+        postMessage: (m: any) => { posted.push(m); return Promise.resolve(true); },
+        onDidReceiveMessage: (h: (m: any) => void) => { handler = h; return { dispose() { } }; },
+      },
+      onDidDispose: () => ({ dispose() { } }),
+      onDidChangeViewState: () => ({ dispose() { } }),
+      reveal() { },
+      dispose() { },
+    });
+    memoryUi.instance = undefined;
+    memoryUi.createNewInstance(root).show();
+    send({ command: 'ready' });
+  });
+
+  teardown(() => {
+    memoryUi.instance?.dispose();
+    (vscode.window as any).createWebviewPanel = orig;
+  });
+
+  test('the state says whether the view may edit', () => {
+    assert.strictEqual(send({ command: 'labels', on: false }).editable, true);
+    stopped = false;
+    assert.strictEqual(send({ command: 'labels', on: false }).editable, false);
+  });
+
+  test('a value edit writes the row width little endian and refreshes the list', () => {
+    const state = send({ command: 'edit', addr: 0x10000000, kind: 'value', text: '0x12345678' });
+    assert.strictEqual(state.command, 'loadState');
+    assert.deepStrictEqual([0, 1, 2, 3].map(i => byte(0x10000000 + i)), [0x78, 0x56, 0x34, 0x12]);
+    assert.deepStrictEqual(row(state, 0x10000000).bytes, [0x78, 0x56, 0x34, 0x12]);
+  });
+
+  test('a bytes edit writes in memory order at width 2', () => {
+    send({ command: 'setWidth', width: 2 });
+    const state = send({ command: 'edit', addr: 0x10000002, kind: 'bytes', text: 'AB CD' });
+    assert.deepStrictEqual(row(state, 0x10000002).bytes, [0xab, 0xcd]);
+    assert.strictEqual(byte(0x10000000), 7, 'the other half of the word stays');
+  });
+
+  test('refused edits write nothing and post an error for the cell', () => {
+    const before = [...mem];
+    const refused = (msg: any, part: string) => {
+      const m = send({ command: 'edit', ...msg });
+      assert.strictEqual(m?.command, 'editError', JSON.stringify(msg));
+      assert.strictEqual(m.addr, msg.addr);
+      assert.ok(String(m.error).includes(part), `${JSON.stringify(msg)}: ${m.error}`);
+      assert.deepStrictEqual([...mem], before, JSON.stringify(msg));
+    };
+    refused({ addr: 4, kind: 'value', text: '1' }, 'text segment');
+    refused({ addr: 0x10000002, kind: 'value', text: '1' }, 'aligned');
+    refused({ addr: 0x80000000, kind: 'value', text: '1' }, '0x80000000');
+    refused({ addr: 0xfffffffc, kind: 'bytes', text: '00000000' }, '0x80000000');
+    refused({ addr: -4, kind: 'value', text: '1' }, '0x80000000');
+    refused({ addr: '0x10000000', kind: 'value', text: '1' }, '0x80000000');
+    refused({ addr: 0x10000000, kind: 'value', text: '0x100000000' }, 'fit');
+    refused({ addr: 0x10000000, kind: 'bytes', text: '01 02' }, '4');
+    assert.strictEqual(send({ command: 'edit', addr: 0x10000000, kind: 'other', text: '1' }), undefined, 'an unknown kind is ignored');
+    stopped = false;
+    refused({ addr: 0x10000000, kind: 'value', text: '1' }, 'Pause the program');
+  });
+});
+
 suite('Memory UI address handling (classic view)', () => {
   // The real simulator would start its own driver load in this test process; a stub memory is enough here.
   const layout = () => vscode.workspace.getConfiguration('riscv-venus').inspect('memoryView.layout')?.globalValue;

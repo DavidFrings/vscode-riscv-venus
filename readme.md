@@ -114,6 +114,16 @@ memory, 50 rows around it unfold. "Byte", "Halfword" and "Word" set the row
 width to 1, 2 or 4 bytes. "Labels" shows the Label column, and "Follow sp"
 scrolls to `sp` at every stop.
 
+While the program is paused, double-click a Value or Bytes cell to edit the
+memory of that row; Enter writes, Esc or clicking elsewhere cancels. A Value
+takes a decimal number (`65`, or `-1` as two's complement), hex (`0x41`) or a
+character in single quotes (`'A'`), and must fit the row width. Bytes takes
+exactly as many hex bytes as the row has, in memory order, with or without
+spaces (`48 69 21 0A` or `4869210A`). A character in quotes is written as its
+code point, which must fit the row width (up to 0xFF at Byte width). The text segment is read-only, and so are
+addresses from 0x80000000 up. The debugger's "View Binary Data" on a register
+works too.
+
 The button "Classic view" at the top switches to the old layout, "New view"
 switches back. The button changes only the open view; the setting
 `riscv-venus.memoryView.layout` (`new` or `classic`) picks the layout when the

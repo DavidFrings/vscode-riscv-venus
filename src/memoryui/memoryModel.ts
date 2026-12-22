@@ -48,6 +48,52 @@ export function parseAddress(text: string, regs: Record<string, number>, labels:
 	return { addr: value };
 }
 
+type Parsed = { bytes: number[] } | { error: string };
+const WIDTH_NAMES: Record<number, string> = { 1: 'a byte', 2: 'a halfword', 4: 'a word' };
+/** Little-endian bytes of `value`, which fits `width` bytes (negative: two's complement). */
+const littleEndian = (value: number, width: number) =>
+	Array.from({ length: width }, (_, i) => Math.floor((value < 0 ? value + 2 ** (8 * width) : value) / 2 ** (8 * i)) % 256);
+
+/** Value cell input: decimal (negative is two's complement), `0x…` or a character in single quotes; must fit `width` bytes. */
+export function parseEditValue(text: string, width: number): Parsed {
+	const t = text.trim();
+	const char = /^'(.)'$/u.exec(t);
+	if (!char && !/^(-?\d+|0[xX][0-9a-fA-F]+)$/.test(t)) { return { error: `Enter a number (65, -1, 0x41) or a character ('A'), not ${t || 'nothing'}.` }; }
+	const value = char ? char[1].codePointAt(0)! : Number(t);
+	const min = -(2 ** (8 * width - 1)), max = 2 ** (8 * width) - 1;
+	if (value < min || value > max) { return { error: `${t} does not fit in ${WIDTH_NAMES[width]} (${min} to ${max}).` }; }
+	return { bytes: littleEndian(value, width) };
+}
+
+/** Bytes cell input: exactly `width` hex bytes in memory order, with or without spaces between them. */
+export function parseEditBytes(text: string, width: number): Parsed {
+	const tokens = text.trim().split(/\s+/);
+	const hex = tokens.join('');
+	if (!tokens.every(t => /^([0-9a-fA-F]{2})+$/.test(t)) || hex.length !== 2 * width) {
+		return { error: `Enter exactly ${width} hex byte${width > 1 ? 's' : ''}, for example ${'48 69 21 0A'.slice(0, 3 * width - 1)}.` };
+	}
+	return { bytes: Array.from({ length: width }, (_, i) => parseInt(hex.slice(2 * i, 2 * i + 2), 16)) };
+}
+
+/** Why `length` bytes at `addr` must not be written (text segment, outside [0, 0x80000000)), or undefined. */
+export function writeError(addr: number, length: number, segments: Segments): string | undefined {
+	if (!Number.isInteger(addr) || addr < 0 || addr + length > LIST_END) { return 'Only addresses below 0x80000000 can be edited.'; }
+	if (addr < segments.textEnd && addr + length > segments.textBegin) { return 'The text segment is read-only.'; }
+	return undefined;
+}
+
+/** `length` bytes from `addr` of simulator memory. */
+export function readMemory(addr: number, length: number): Uint8Array {
+	const driver = require('../runtime/riscvSimulator').driver;
+	return Uint8Array.from({ length }, (_, i) => driver.loadByte(addr + i));
+}
+
+/** Writes `bytes` from `addr` straight into simulator memory (no access checks, no program-visible store). */
+export function writeMemory(addr: number, bytes: ArrayLike<number>) {
+	const driver = require('../runtime/riscvSimulator').driver;
+	for (let i = 0; i < bytes.length; i++) { driver.storeByte(addr + i, bytes[i]); }
+}
+
 /** Segment bounds as the views show them, from the simulator's segments and sp. */
 function layout(src: MemorySource) {
 	const s = src.segments;

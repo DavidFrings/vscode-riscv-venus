@@ -7,7 +7,7 @@ import {
 	LoggingDebugSession,
 	InitializedEvent, TerminatedEvent, StoppedEvent, BreakpointEvent, OutputEvent, InvalidatedEvent,
 	ProgressStartEvent, ProgressUpdateEvent, ProgressEndEvent,
-	Thread, StackFrame, Scope, Source, Handles, Breakpoint, Variable, ContinuedEvent
+	Thread, StackFrame, Scope, Source, Handles, Breakpoint, Variable, ContinuedEvent, MemoryEvent
 } from '@vscode/debugadapter';
 import { DebugProtocol } from '@vscode/debugprotocol';
 import path, { basename } from 'path';
@@ -21,12 +21,15 @@ import { VenusLedMatrixUI, LedMatrix, UIState } from './ledmatrix/venusLedMatrix
 import { VenusRobotUI } from './robot/venusRobotUI';
 import { VenusSevenSegBoardUI } from './sevensegboard/venusSevenSegBoardUI';
 import { MemoryUI } from './memoryui/memoryUI';
+import { LIST_END, readMemory, simulatorSource, writeError, writeMemory } from './memoryui/memoryModel';
 import { venusTerminal } from './terminal/venusTerminal';
 import { JsonObjectExpression } from 'typescript';
 import { Subject } from 'await-notify';
 import { formatRegister, parseRegister, settingsChangeAction } from './registerFormat';
 
 const riscvAsmScheme = 'venus_asm';
+/** Most bytes one readMemory request returns. */
+const MAX_READ = 0x10000;
 
 const regNames = new Map([
 	["0", "zero"],
@@ -95,6 +98,8 @@ export class VenusDebugSession extends LoggingDebugSession {
 	/** True from the start of launchRequest until the session is disconnected or disposed. */
 	private static current: VenusDebugSession | undefined;
 	public static get running(): boolean { return VenusDebugSession.current !== undefined; }
+	/** A session waits at a stop: memory may be edited. */
+	public static get stopped(): boolean { return VenusDebugSession.current !== undefined && VenusRuntime.idle; }
 	// a Mock runtime (or debugger)
 	private _runtime: VenusRuntime;
 	private _variableHandles = new Handles<string>();
@@ -229,6 +234,10 @@ export class VenusDebugSession extends LoggingDebugSession {
 		response.body.supportsRestartRequest = false;
 		// Doesn't seem to be supported for now
 		// response.body.supportsDisassembleRequest = true;
+
+		// "View Binary Data" on registers and memory edits from VS Code
+		response.body.supportsReadMemoryRequest = true;
+		response.body.supportsWriteMemoryRequest = true;
 
 		this.sendResponse(response);
 
@@ -376,6 +385,7 @@ export class VenusDebugSession extends LoggingDebugSession {
 					variablesReference: 0,
 					indexedVariables: 0,
 					namedVariables: 0,
+					memoryReference: '0x' + (reg.value >>> 0).toString(16).padStart(8, '0'),
 				});
 			});
 		} else if (id === "float") {
@@ -481,6 +491,45 @@ export class VenusDebugSession extends LoggingDebugSession {
 	protected dispatchRequest(request: DebugProtocol.Request): void {
 		if (['continue', 'next', 'stepIn', 'stepOut', 'stepBack', 'reverseContinue', 'pause'].includes(request.command)) { this._stopped = false; }
 		super.dispatchRequest(request);
+	}
+
+	protected readMemoryRequest(response: DebugProtocol.ReadMemoryResponse, args: DebugProtocol.ReadMemoryArguments): void {
+		const start = memoryAddress(args.memoryReference, args.offset);
+		if (start === undefined || !Number.isInteger(args.count) || args.count < 0) {
+			response.success = false;
+			response.message = `Invalid memory request: ${args.memoryReference}, ${args.count} bytes`;
+		} else {
+			// at most MAX_READ bytes; the client asks again for the rest. Bytes from 0x80000000 up (and below 0) are unreadable
+			const readable = start < 0 ? 0 : Math.max(0, Math.min(args.count, MAX_READ, LIST_END - start));
+			response.body = {
+				address: '0x' + (start >>> 0).toString(16).padStart(8, '0'),
+				data: Buffer.from(readMemory(start, readable)).toString('base64'),
+				unreadableBytes: start < 0 || start + readable >= LIST_END ? args.count - readable : 0,
+			};
+		}
+		this.sendResponse(response);
+	}
+
+	protected writeMemoryRequest(response: DebugProtocol.WriteMemoryResponse, args: DebugProtocol.WriteMemoryArguments): void {
+		const addr = memoryAddress(args.memoryReference, args.offset);
+		const data = Buffer.from(args.data, 'base64');
+		const error = addr === undefined ? `Invalid memory reference: ${args.memoryReference}`
+			: VenusDebugSession.stopped ? writeError(addr, data.length, simulatorSource().segments) : 'Pause the program to edit memory.';
+		if (error) {
+			response.success = false;
+			response.message = error;
+		} else {
+			writeMemory(addr!, data);
+			response.body = { bytesWritten: data.length };
+			MemoryUI.getInstance().refresh();
+			VenusDebugSession.memoryWritten(addr!, data.length);
+		}
+		this.sendResponse(response);
+	}
+
+	/** Tells the client (hex editor) that memory changed outside the program. */
+	public static memoryWritten(addr: number, count: number) {
+		VenusDebugSession.current?.sendEvent(new MemoryEvent('0x' + (addr >>> 0).toString(16).padStart(8, '0'), 0, count));
 	}
 
 	protected continueRequest(response: DebugProtocol.ContinueResponse, args: DebugProtocol.ContinueArguments): void {
@@ -695,6 +744,7 @@ export class VenusDebugSession extends LoggingDebugSession {
 		venusTerminal.appendText('\n');		
 		
 		if (VenusDebugSession.current === this) { VenusDebugSession.current = undefined; } // after the appendText calls, they re-create the terminal
+		MemoryUI.getInstance().runStateChanged();
 		this.sendResponse(response);
 	}
 
@@ -702,6 +752,7 @@ export class VenusDebugSession extends LoggingDebugSession {
 		if (VenusDebugSession.current === this) { VenusDebugSession.current = undefined; }
 		this._stopped = false;
 		this._configListener.dispose();
+		MemoryUI.getInstance().runStateChanged();
 		super.dispose();
 	}
 
@@ -879,4 +930,13 @@ export class VenusDebugSession extends LoggingDebugSession {
 
 		return simSettings;
 	}
+}
+
+MemoryUI.sessionStopped = () => VenusDebugSession.stopped;
+MemoryUI.memoryWritten = (addr, count) => VenusDebugSession.memoryWritten(addr, count);
+
+/** Address of a DAP memory reference plus offset, or undefined for an empty or invalid reference. */
+function memoryAddress(reference: string, offset = 0): number | undefined {
+	const addr = reference?.trim() ? Number(reference) + offset : NaN;
+	return Number.isInteger(addr) ? addr : undefined;
 }

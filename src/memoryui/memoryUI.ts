@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import { VenusWebviewPanel } from '../webview/venusWebviewPanel';
-import { buildMemoryList, parseAddress, simulatorSource, unfoldAround, LIST_END, MemoryList, MemoryListOptions, MemorySource } from './memoryModel';
+import { buildMemoryList, parseAddress, parseEditBytes, parseEditValue, simulatorSource, unfoldAround, writeError, writeMemory, LIST_END, MemoryList, MemoryListOptions, MemorySource } from './memoryModel';
 
 /**
  * Manages the Memory view: the extension builds the list (memoryModel.ts), the webview only formats and scrolls it.
@@ -12,6 +12,10 @@ export class MemoryUI extends VenusWebviewPanel {
 	public static instance: MemoryUI | undefined;
 
 	public static readonly viewType = 'venusUI';
+	/** Whether a debug session is stopped, so memory may be edited (set by the debug adapter). */
+	public static sessionStopped: () => boolean = () => false;
+	/** Memory written by an edit (set by the debug adapter, which tells the client). */
+	public static memoryWritten: (addr: number, count: number) => void = () => {};
 	private static _extensionUri: vscode.Uri;
 
 	/** `unfolded`: 50 rows around each goto target inside a gap. */
@@ -39,6 +43,8 @@ export class MemoryUI extends VenusWebviewPanel {
 	private lastClassic: any;
 	/** Last address jumped to (goto, follow sp or the classic view): kept across layout switches. */
 	private keep: number | undefined;
+	/** Refusal of the last edit, for the test hook. */
+	private editError: string | undefined;
 
 	public static getInstance(): MemoryUI {
 		if (!MemoryUI.instance) {
@@ -105,11 +111,23 @@ export class MemoryUI extends VenusWebviewPanel {
 		if (this.panel) { this.schedule(); }
 	}
 
+	/** Memory changed outside a stop (a debugger write): show it now. */
+	public refresh() {
+		this.lastList = undefined;
+		if (this.panel?.visible) { this.postState(); }
+	}
+
+	/** A run started or the session ended: the page stops offering edits. */
+	public runStateChanged() {
+		this.post({ command: 'editable', on: MemoryUI.sessionStopped() });
+	}
+
 	/** Test hook (e2e tests reach the bundled view only through a command): handles `message`, returns the last state posted. */
 	public testMessage(message?: any): any {
+		this.editError = undefined;
 		if (message) { this.onMessage(message); }
 		this.flush();
-		return { layout: this.layout, ...(this.layout === 'classic' ? this.lastClassic : this.lastState) };
+		return { layout: this.layout, ...(this.layout === 'classic' ? this.lastClassic : this.lastState), editError: this.editError };
 	}
 
 	protected postState() {
@@ -126,7 +144,7 @@ export class MemoryUI extends VenusWebviewPanel {
 		if (src && this.followPending && this.scrollTo === undefined && list.segments.sp < LIST_END) { this.keep = this.scrollTo = this.rowOf(list.segments.sp); }
 		this.followPending = false;
 		this.lastList = src ? list : undefined;
-		this.lastState = { command: 'loadState', list, expanded: [...this.expanded], followSp: this.followSp, scrollTo: this.scrollTo, error: this.error };
+		this.lastState = { command: 'loadState', list, expanded: [...this.expanded], followSp: this.followSp, scrollTo: this.scrollTo, error: this.error, editable: MemoryUI.sessionStopped() };
 		this.scrollTo = this.error = undefined;
 		this.post(this.lastState);
 	}
@@ -164,6 +182,16 @@ export class MemoryUI extends VenusWebviewPanel {
 				if (open >= 0) { this.expanded.splice(open, 1); } else { this.expanded.push({ from, to }); }
 				break;
 			}
+			case 'edit': {
+				if (m.kind !== 'value' && m.kind !== 'bytes') { return; }
+				const error = this.editError = this.edit(m.addr, m.kind, String(m.text ?? ''));
+				if (error) {
+					this.post({ command: 'editError', addr: m.addr, error });
+					return;
+				}
+				this.lastList = undefined;
+				break;
+			}
 			case 'setLayout':
 				if ((m.layout === 'new' || m.layout === 'classic') && m.layout !== this.layout) { this.switchLayout(m.layout); }
 				break;
@@ -197,6 +225,21 @@ export class MemoryUI extends VenusWebviewPanel {
 				return;
 		}
 		this.postState();
+	}
+
+	/** Checks and writes one cell edit from the (untrusted) page; returns why it was refused. */
+	private edit(addr: unknown, kind: 'value' | 'bytes', text: string): string | undefined {
+		const src = this.source();
+		if (!src || !MemoryUI.sessionStopped()) { return 'Pause the program to edit memory.'; }
+		const width = this.opts.width;
+		const refused = writeError(addr as number, width, src.segments);
+		if (refused) { return refused; }
+		if ((addr as number) % width) { return `The address is not aligned to ${width} bytes.`; }
+		const parsed = kind === 'value' ? parseEditValue(text, width) : parseEditBytes(text, width);
+		if ('error' in parsed) { return parsed.error; }
+		writeMemory(addr as number, parsed.bytes);
+		MemoryUI.memoryWritten(addr as number, width);
+		return undefined;
 	}
 
 	private rowOf(addr: number) { return addr - (addr % this.opts.width); }
@@ -244,7 +287,7 @@ export class MemoryUI extends VenusWebviewPanel {
 
 type Interval = { from: number; to: number };
 /** Message the new view renders. */
-interface LoadState { command: 'loadState'; list: MemoryList; expanded: Interval[]; followSp: boolean; scrollTo?: number; error?: string; }
+interface LoadState { command: 'loadState'; list: MemoryList; expanded: Interval[]; followSp: boolean; scrollTo?: number; error?: string; editable: boolean; }
 /** Most goto intervals kept unfolded. */
 const MAX_JUMPS = 20;
 /** Gaps smaller than this many bytes can be opened. */

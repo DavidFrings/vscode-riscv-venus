@@ -1,6 +1,6 @@
 import * as assert from 'assert';
 import * as vscode from 'vscode';
-import { resetSimulatorDefaults, startSession, writeProgram, TestSession } from './helpers/session';
+import { register, resetSimulatorDefaults, startSession, writeProgram, TestSession } from './helpers/session';
 
 const pkg = require('../../../package.json');
 // Venus knows .asciiz, not .asciz
@@ -177,5 +177,24 @@ suite('E2E: Memory view', () => {
     assert.strictEqual(back.layout, 'classic');
     assert.strictEqual(back.lines[6].rowAddr, 0x10000000, 'address kept back in the classic view');
     assert.deepStrictEqual(cfg().inspect('memoryView.layout'), before, 'the switch does not write the setting');
+  });
+  test('an edited data word is what the program loads; text stays read-only', async function () {
+    this.timeout(90000);
+    s = await startSession(writeProgram('.data\nv: .word 7\n.text\nmain:\nla t0, v\nlw a1, 0(t0)\nli a0, 10\necall\n'), { stopOnEntry: true });
+    await s.waitFor('stopped');
+    await vscode.commands.executeCommand('riscv-venus.openMemory');
+    const first = await firstState();
+    assert.strictEqual(first.editable, true, 'stopped on entry');
+
+    const edited = await hook({ command: 'edit', addr: 0x10000000, kind: 'value', text: '0x12345678' });
+    assert.deepStrictEqual(rows(edited).find((r: any) => r.addr === 0x10000000).bytes, [0x78, 0x56, 0x34, 0x12]);
+    assert.strictEqual(edited.editError, undefined);
+    await s.waitFor('memory', b => b.memoryReference === '0x10000000' && b.count === 4);
+    const text = await hook({ command: 'edit', addr: 0, kind: 'bytes', text: '00 00 00 00' });
+    assert.strictEqual(text.editError, 'The text segment is read-only.');
+    assert.notDeepStrictEqual(rows(text).find((r: any) => r.addr === 0).bytes, [0, 0, 0, 0], 'the text segment is not written');
+
+    for (let i = 0; i < 3; i++) { await step(s); } // auipc, addi, lw
+    assert.match(await register(s, 'a1'), /12345678/i);
   });
 });

@@ -158,8 +158,72 @@ function render(list, expanded) {
 	tbody.replaceChildren(...out);
 }
 
+/** The open cell editor: its cell, the cell's content and the error line before, and the row address. */
+let editor;
+
+function closeEditor() {
+	if (!editor) { return; }
+	const { td, old, message } = editor;
+	editor = undefined;
+	td.replaceChildren(...old);
+	error.textContent = message;
+}
+
+/** Why the cell cannot be edited now, or undefined. */
+function editBlocked(tr) {
+	if (tr.classList.contains('seg-text')) { return 'The text segment is read-only'; }
+	if (!state?.editable) { return 'Pause the program to edit memory'; }
+	return undefined;
+}
+
+// the hint is set when the pointer reaches a cell, so it follows the run state without a new render
+tbody.addEventListener('mouseover', e => {
+	const td = e.target.closest?.('td.value, td.bytes');
+	if (td && td !== editor?.td) { td.title = editBlocked(td.parentElement) ?? 'Double-click to edit'; }
+});
+
+tbody.addEventListener('dblclick', e => {
+	const td = e.target.closest?.('td.value, td.bytes');
+	if (!td || td === editor?.td || editBlocked(td.parentElement)) { return; }
+	closeEditor();
+	const kind = td.classList.contains('value') ? 'value' : 'bytes';
+	const addr = Number(td.parentElement.dataset.lo);
+	const input = el('input', 'edit');
+	input.type = 'text';
+	input.spellcheck = false;
+	input.value = td.textContent;
+	input.setAttribute('aria-label', `${kind === 'value' ? 'Value' : 'Bytes'} at 0x${hex(addr)}`);
+	input.setAttribute('aria-describedby', 'error');
+	input.title = kind === 'value' ? "Decimal, -1, 0x41 or 'A'. Enter writes, Esc cancels." : 'Hex bytes in memory order. Enter writes, Esc cancels.';
+	editor = { td, old: [...td.childNodes], addr, message: error.textContent };
+	td.replaceChildren(input);
+	input.addEventListener('keydown', k => {
+		if (k.key === 'Enter') { vscode.postMessage({ command: 'edit', addr, kind, text: input.value }); }
+		if (k.key === 'Escape') { closeEditor(); }
+	});
+	input.addEventListener('blur', closeEditor);
+	input.focus();
+	input.select();
+});
+
 window.addEventListener('message', e => {
+	if (e.data?.command === 'editable') {
+		if (state) { state.editable = e.data.on; }
+		if (!e.data.on) { closeEditor(); }
+		return;
+	}
+	if (e.data?.command === 'editError') {
+		const input = editor?.addr === e.data.addr ? editor.td.firstChild : undefined;
+		if (input) {
+			input.classList.add('invalid');
+			input.setAttribute('aria-invalid', 'true');
+		}
+		error.textContent = e.data.error;
+		return;
+	}
 	if (e.data?.command !== 'loadState') { return; }
+	// the list is rebuilt: an open editor (written or not) goes with it
+	editor = undefined;
 	state = e.data;
 	const { list } = state;
 	widths.forEach(b => b.setAttribute('aria-pressed', String(Number(b.dataset.width) === list.width)));

@@ -1,5 +1,5 @@
 import * as assert from 'assert';
-import { buildMemoryList, ListGap, ListRow, MemoryList, MemorySource, parseAddress, programLabels, unfoldAround } from '../../memoryui/memoryModel';
+import { buildMemoryList, ListGap, ListRow, MemoryList, MemorySource, parseAddress, parseEditBytes, parseEditValue, programLabels, unfoldAround, writeError } from '../../memoryui/memoryModel';
 
 suite('Memory address parser', () => {
   const regs = { zero: 0, sp: 0x7ffffff0, a0: 0x10000000 };
@@ -25,6 +25,70 @@ suite('Memory address parser', () => {
     assert.ok('error' in addr('0xFFFFFFFF+1'));
     assert.deepStrictEqual(addr('0xFFFFFFFF'), { addr: 0xFFFFFFFF });
     for (const inherited of ['toString', '__proto__', 'valueOf+4']) { assert.ok('error' in addr(inherited), inherited); }
+  });
+});
+
+suite('Memory edit parser', () => {
+  const bytes = (r: { bytes: number[] } | { error: string }) => 'bytes' in r ? r.bytes : r.error;
+  const fails = (r: { bytes: number[] } | { error: string }) => 'error' in r;
+
+  test('decimal, negative, hex and a character, little endian at the row width', () => {
+    assert.deepStrictEqual(bytes(parseEditValue('65', 1)), [65]);
+    assert.deepStrictEqual(bytes(parseEditValue(' 65 ', 4)), [65, 0, 0, 0]);
+    assert.deepStrictEqual(bytes(parseEditValue('-1', 1)), [0xff]);
+    assert.deepStrictEqual(bytes(parseEditValue('-1', 2)), [0xff, 0xff]);
+    assert.deepStrictEqual(bytes(parseEditValue('-1', 4)), [0xff, 0xff, 0xff, 0xff]);
+    assert.deepStrictEqual(bytes(parseEditValue('0x41', 2)), [0x41, 0]);
+    assert.deepStrictEqual(bytes(parseEditValue('0X12345678', 4)), [0x78, 0x56, 0x34, 0x12]);
+    assert.deepStrictEqual(bytes(parseEditValue("'A'", 1)), [0x41]);
+    assert.deepStrictEqual(bytes(parseEditValue("' '", 4)), [0x20, 0, 0, 0]);
+    assert.deepStrictEqual(bytes(parseEditValue('4294967295', 4)), [0xff, 0xff, 0xff, 0xff]);
+    assert.deepStrictEqual(bytes(parseEditValue('-2147483648', 4)), [0, 0, 0, 0x80]);
+  });
+
+  test('a value outside the width is refused, not truncated', () => {
+    for (const [text, width] of [['256', 1], ['-129', 1], ['0x100', 1], ['65536', 2], ['-32769', 2], ['0x1_0000_0000', 4],
+      ['0x100000000', 4], ['4294967296', 4], ['-2147483649', 4], ["'\u20ac'", 1]] as const) {
+      const r = parseEditValue(text, width);
+      assert.ok(fails(r), `${text} at ${width}: ${JSON.stringify(r)}`);
+    }
+    const r = parseEditValue('256', 1);
+    assert.ok('error' in r && r.error.includes('256'), JSON.stringify(r));
+  });
+
+  test('bad value input gives an error', () => {
+    for (const text of ['', ' ', 'abc', '0x', '-0x41', '1.5', '1e3', "'AB'", "''", "'A", '12a', '0b101']) {
+      assert.ok(fails(parseEditValue(text, 4)), JSON.stringify(text));
+    }
+  });
+
+  test('bytes: width hex bytes in memory order, with or without spaces', () => {
+    assert.deepStrictEqual(bytes(parseEditBytes('48 69 21 0A', 4)), [0x48, 0x69, 0x21, 0x0a]);
+    assert.deepStrictEqual(bytes(parseEditBytes('4869210A', 4)), [0x48, 0x69, 0x21, 0x0a]);
+    assert.deepStrictEqual(bytes(parseEditBytes(' 4869 210a ', 4)), [0x48, 0x69, 0x21, 0x0a]);
+    assert.deepStrictEqual(bytes(parseEditBytes('ff', 1)), [0xff]);
+    assert.deepStrictEqual(bytes(parseEditBytes('00 80', 2)), [0, 0x80]);
+  });
+
+  test('bytes: a wrong count or bad hex gives an error', () => {
+    for (const [text, width] of [['48 69 21', 4], ['48 69 21 0A 00', 4], ['4869210', 4], ['48 6 9', 2], ['', 1], ['GG', 1], ['0x48', 1], ['48 69', 1]] as const) {
+      assert.ok(fails(parseEditBytes(text, width)), `${text} at ${width}`);
+    }
+    const r = parseEditBytes('48 69 21', 4);
+    assert.ok('error' in r && r.error.includes('4'), JSON.stringify(r));
+  });
+
+  test('writeError refuses the text segment and 0x80000000 up', () => {
+    const seg = { textBegin: 0, textEnd: 16, dataBegin: 0x10000000, dataEnd: 0x10000004, heapBegin: 0x10008000, heapEnd: 0x10008000, stackBegin: 0x7ffffff0 };
+    assert.strictEqual(writeError(0x10000000, 4, seg), undefined);
+    assert.strictEqual(writeError(16, 4, seg), undefined, 'right after the text');
+    assert.strictEqual(writeError(0x7ffffffc, 4, seg), undefined);
+    assert.ok(writeError(12, 4, seg)?.includes('text'));
+    assert.ok(writeError(14, 4, seg)?.includes('text'), 'overlaps the end of the text');
+    assert.ok(writeError(0x7ffffffe, 4, seg));
+    assert.ok(writeError(0x80000000, 1, seg));
+    assert.ok(writeError(-1, 1, seg));
+    assert.ok(writeError(1.5, 1, seg));
   });
 });
 
