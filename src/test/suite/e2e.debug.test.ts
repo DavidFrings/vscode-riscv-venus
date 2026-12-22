@@ -45,7 +45,7 @@ suite('E2E: debugging', () => {
   });
 
   async function stopped(s: TestSession, reason: string) {
-    return s.waitFor('stopped', b => b.reason === reason, 30000);
+    return s.waitFor('stopped', b => b.reason === reason);
   }
   async function step(s: TestSession, request: 'next' | 'stepIn' | 'stepOut') {
     const seen = s.events.filter(e => e.event === 'stopped' && e.body.reason === 'step').length;
@@ -151,7 +151,7 @@ suite('E2E: debugging', () => {
     this.timeout(180000);
     await cfg().update('maxSteps', 50, vscode.ConfigurationTarget.Global);
     current = await startSession(writeProgram('main:\n  j main\n'));
-    await current.waitFor('stopped', b => b.reason === 'step', 30000);
+    await current.waitFor('stopped', b => b.reason === 'step');
     await current.stop();
     current = undefined;
     await resetSimulatorDefaults();
