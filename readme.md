@@ -101,8 +101,8 @@ You can view the memory contents by opening the memory view with `CTRL+P` and
 
 The Memory view lists the memory from high addresses at the top down to 0x0:
 stack, heap, data and text, each under its own heading. Every row shows the
-address, the bytes in memory order and the content: a number, text in quotes,
-or the instruction in the text segment. The row containing `sp` carries an `sp`
+address, the bytes in memory order, their value as an unsigned number, and an
+ASCII column like `hexdump -C` (the instruction replaces both in the text segment). The row containing `sp` carries an `sp`
 tag; words changed since the last stop are highlighted. Runs of free or
 zero memory fold into one row. A run of fewer than 100 bytes shows its rows
 when you click "show"; "hide" on its first row folds it again.
