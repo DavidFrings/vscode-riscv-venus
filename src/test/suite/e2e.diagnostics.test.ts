@@ -119,10 +119,27 @@ suite('Diagnostics', () => {
 		assert.deepStrictEqual(vscode.languages.getDiagnostics(doc.uri), []);
 	});
 
-	test('extension instruction Venus does not know is reported as unsupported', async () => {
-		const d = await single('main:\n  fmv.x.w x1, f0\n');
-		assert.strictEqual(d.range.start.line, 1);
-		assert.match(d.message, /Not supported by Venus \(RV32IM\)/);
+	for (const [mnemonic, line] of [
+		['fadd.s', 'fadd.s f0, f1, f2'], ['flw', 'flw f0, 0(sp)'], ['c.addi', 'c.addi x1, 1'],
+		['amoadd.w', 'amoadd.w x1, x2, (x3)'], ['addiw', 'addiw x1, x2, 1'], ['csrrw', 'csrrw x1, 0x300, x2'],
+	]) {
+		test(`${mnemonic} is reported as not supported (RV32IM only)`, async () => {
+			const d = await single(`main:\n  ${line}\n`);
+			assert.strictEqual(d.range.start.line, 1);
+			assert.strictEqual(d.severity, vscode.DiagnosticSeverity.Error);
+			assert.strictEqual(d.message, `${mnemonic}: Not supported by Venus (RV32IM)`);
+		});
+	}
+
+	test('RV32IM instructions and pseudo-instructions are not flagged', async () => {
+		const doc = await open('main:\n  li a0, 3\n  mul a1, a0, a0\n  fence\n  li a0, 10\n  ecall\n');
+		await sleep(SETTLE_MS);
+		assert.deepStrictEqual(vscode.languages.getDiagnostics(doc.uri), []);
+	});
+
+	test('a typo keeps the Venus message', async () => {
+		const d = await single('main:\n  addd x1, x2, x3\n');
+		assert.strictEqual(d.message, 'instruction with name addd not found');
 	});
 
 	test('error on line 5 is reported on line 5', async () => {

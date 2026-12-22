@@ -8,8 +8,17 @@ const DEBOUNCE_MS = 300;
 // Assembling 20 000 lines takes ~0.5 s and blocks the extension host, so large files are linted on open/save only.
 const LARGE_FILE_LINES = 5000;
 
-/** Mnemonics of RISC-V extensions Venus does not implement (F/D/Q/H, A, C, V); only applied to "not found" errors. */
-const EXTENSION_MNEMONIC = /^(f|amo|lr|sc|c|v)[a-z0-9]*\.[a-z0-9.]+$/;
+/**
+ * Instructions Venus accepts but the course's RV32IM does not: F/D, C, A, RV64-only, CSR and privileged ones.
+ * Pseudo-instructions and fence/fence.i/ecall/ebreak stay allowed.
+ */
+const NOT_RV32IM = new RegExp('^(' + [
+	'f(?!ence)[a-z0-9]*\\.[a-z0-9.]+', 'f[ls][whdq]', 'f(rcsr|scsr|rrm|srmi?|rflags|sflagsi?)',
+	'c\\.[a-z0-9.]+',
+	'(lr|sc)\\.[wd][a-z.]*', 'amo[a-z]+\\.[wd][a-z.]*',
+	'(addi|slli|srli|srai|add|sub|sll|srl|sra|mul|div|divu|rem|remu)w', 'ld', 'sd', 'lwu',
+	'csr[rwsc][a-z]*', 'mret', 'uret', 'sret', 'wfi', 'sfence\\.vma',
+].join('|') + ')$');
 
 interface Problem { line: number; message: string; isError: boolean; }
 
@@ -17,9 +26,19 @@ let failureLogged = false;
 
 /** Strips Venus' `main.S:N: ` prefix and the echoed source line. */
 function cleanMessage(raw: string): string {
-	const msg = raw.replace(/^[^:\n]*:-?\d+:\s*/, '').split('\n')[0];
-	const name = /^instruction with name (\S+) not found$/.exec(msg)?.[1];
-	return name && EXTENSION_MNEMONIC.test(name.toLowerCase()) ? `${name}: Not supported by Venus (RV32IM)` : msg;
+	return raw.replace(/^[^:\n]*:-?\d+:\s*/, '').split('\n')[0];
+}
+
+/** One error per line whose instruction is outside RV32IM; it replaces Venus' own errors on that line. */
+function flagNotRV32IM(text: string, problems: Problem[]): Problem[] {
+	const flagged = new Map<number, string>();
+	text.split('\n').forEach((l, i) => {
+		// mnemonic after any labels; directives start with '.' and do not match
+		const m = /^\s*(?:[\w.$]+:\s*)*([A-Za-z][\w.]*)/.exec(l.replace(/#.*/, ''))?.[1];
+		if (m && NOT_RV32IM.test(m.toLowerCase())) { flagged.set(i + 1, m); }
+	});
+	return problems.filter(p => !flagged.has(p.line)).concat(
+		[...flagged].map(([line, m]) => ({ line, message: `${m}: Not supported by Venus (RV32IM)`, isError: true })));
 }
 
 /** 1-based lines whose operands use `label` (comments and the definition `label:` ignored). */
@@ -41,7 +60,7 @@ function lint(text: string): Problem[] {
 	const seg = simulator.venus_main.venusbackend.riscv.MemorySegments;
 	const { STATIC_BEGIN, TEXT_BEGIN } = seg;
 	try {
-		return assembleAndLink(text);
+		return flagNotRV32IM(text, assembleAndLink(text));
 	} finally {
 		seg.STATIC_BEGIN = STATIC_BEGIN;
 		seg.TEXT_BEGIN = TEXT_BEGIN;
