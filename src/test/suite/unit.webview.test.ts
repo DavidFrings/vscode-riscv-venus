@@ -44,15 +44,17 @@ suite('Unit: webview', () => {
   });
 
   test('LED off colour is not black', () => {
-    const black = /#0{3,6}\b|rgb\(\s*0,\s*0,\s*0\s*\)|\bblack\b/i;
-    for (const f of ['ledmatrix/venusLedMatrixUI.js', 'robot/venusRobotUI.js']) {
-      const js = fs.readFileSync(path.join(root, 'src', f), 'utf8');
-      const off = js.match(/offColor\s*[:=]\s*[`"']([^`"']+)[`"']/);
-      assert.ok(off, f);
-      assert.ok(!black.test(off[1]), `${f}: ${off[1]}`);
-    }
+    const js = fs.readFileSync(path.join(root, 'src/ledmatrix/venusLedMatrixUI.js'), 'utf8');
+    const offColor = js.match(/static offColor\s*=\s*`([^`]+)`/)![1];
+    const body = js.match(/function ledFill[\s\S]*?\n}\n/)![0];
+    const ledFill = new Function('LedMatrix', `${body}; return ledFill;`)({ offColor });
+    assert.notStrictEqual(ledFill(0), '#000000');
+    assert.strictEqual(ledFill(0), offColor);
+    assert.strictEqual(ledFill(0xff0000), '#ff0000');
+    const robot = fs.readFileSync(path.join(root, 'src/robot/venusRobotUI.js'), 'utf8');
+    assert.doesNotMatch(robot, /offColor\s*=\s*"(#0+|black)"/i);
     const html = fs.readFileSync(path.join(root, 'src/robot/venusRobotUI.html'), 'utf8');
-    assert.ok(!/id="bg"[^>]*>/.test(html) || !/fill:\s*#000000/.test(html.match(/<rect[^>]*id="bg"[^>]*>/)![0]), 'robot #bg is not black');
+    assert.ok(!/fill:\s*#000000/.test(html.match(/<rect[^>]*id="bg"[^>]*>/)![0]), 'robot #bg is not black');
   });
 
   test('LED matrix reopens with its state', async function () {

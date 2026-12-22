@@ -1,5 +1,5 @@
 import * as vscode from 'vscode'
-import { VenusWebviewPanel } from '../webview/venusWebviewPanel'
+import { VenusWebviewPanel } from '../webview/venusWebviewPanel';
 
 /**
  * Manages a LED Matrix
@@ -26,7 +26,7 @@ export class VenusLedMatrixUI extends VenusWebviewPanel {
 	/** Closes the old instance if available and opens a new one */
 	public static createNewInstance(extensionUri?: vscode.Uri, uiState?: UIState): VenusLedMatrixUI {
 		VenusLedMatrixUI.instance?.dispose();
-		VenusLedMatrixUI.instance = new VenusLedMatrixUI(extensionUri, uiState)
+		VenusLedMatrixUI.instance = new VenusLedMatrixUI(extensionUri, uiState);
 		return VenusLedMatrixUI.instance
 	}
 
@@ -53,7 +53,7 @@ export class VenusLedMatrixUI extends VenusWebviewPanel {
 	}
 
 	protected postState() {
-		this.post({command: "loadState", uiState: VenusLedMatrixUI._uiState})
+		this.post({command: "loadState", uiState: VenusLedMatrixUI._uiState});
 	}
 
 	public ecall(id: number, params: any) : object {
@@ -65,7 +65,7 @@ export class VenusLedMatrixUI extends VenusWebviewPanel {
 			VenusLedMatrixUI._uiState.getLedMatrix().setAllLed(params.a1 & 0xFFFFFF)
 		}
 
-		this.schedule()
+		this.schedule();
 
 		return {}
 	}

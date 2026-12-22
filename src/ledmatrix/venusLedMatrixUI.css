@@ -15,6 +15,6 @@ input[type="range"]:focus-visible {
 
 /* switched-off LEDs: dark grey (set in JS) plus a theme-coloured rim */
 #led_div svg circle {
-	stroke: var(--vscode-panel-border, #808080);
-	stroke-width: 0.1;
+	stroke: var(--vscode-input-border, var(--vscode-panel-border, #808080));
+	stroke-width: 0.2;
 }

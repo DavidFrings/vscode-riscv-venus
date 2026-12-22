@@ -1,6 +1,6 @@
 import * as vscode from 'vscode'
 import fs from 'fs'
-import { VenusWebviewPanel } from '../webview/venusWebviewPanel'
+import { VenusWebviewPanel } from '../webview/venusWebviewPanel';
 
 /**
  * Manages the Seven Segment Board view
@@ -56,23 +56,23 @@ export class VenusSevenSegBoardUI extends VenusWebviewPanel {
 
 	public show(column? : vscode.ViewColumn, preserveFocus? : boolean) {
 		VenusSevenSegBoardUI._uiState.reset()
-		super.show(column, preserveFocus)
+		super.show(column, preserveFocus);
 	}
 
 	protected postState() {
-		this.post({command: "loadState", uiState: VenusSevenSegBoardUI._uiState})
+		this.post({command: "loadState", uiState: VenusSevenSegBoardUI._uiState});
 	}
 
 	protected onMessage(message: any) {
 		if (message.command === 'button_pressed') {
-			VenusSevenSegBoardUI._uiState.setButtonPressed(message.which)
-			this.postState()
+			VenusSevenSegBoardUI._uiState.setButtonPressed(message.which);
+			this.postState();
 		}
 	}
 
 	protected extraTemplateValues() {
-		const svg = vscode.Uri.joinPath(VenusSevenSegBoardUI._extensionUri, 'src', 'sevensegboard', 'board.svg')
-		return { svgSource: fs.readFileSync(svg.fsPath).toString() }
+		const svg = vscode.Uri.joinPath(VenusSevenSegBoardUI._extensionUri, 'src', 'sevensegboard', 'board.svg');
+		return { svgSource: fs.readFileSync(svg.fsPath).toString() };
 	}
 
 	public ecall(id: number, params: any) : object {

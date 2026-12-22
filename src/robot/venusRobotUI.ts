@@ -1,5 +1,5 @@
 import * as vscode from 'vscode'
-import { VenusWebviewPanel } from '../webview/venusWebviewPanel'
+import { VenusWebviewPanel } from '../webview/venusWebviewPanel';
 
 /**
  * Manages the Robot view
@@ -53,7 +53,7 @@ export class VenusRobotUI extends VenusWebviewPanel {
 	}
 
 	protected postState() {
-		this.post({command: "loadState", uiState: VenusRobotUI._uiState})
+		this.post({command: "loadState", uiState: VenusRobotUI._uiState});
 	}
 
 	public ecall(id : number, params : any) : object {
