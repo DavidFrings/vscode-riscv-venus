@@ -99,8 +99,25 @@ You can view the memory contents by opening the memory view with `CTRL+P` and
 
 ![Memory View](docs/memory.gif "Memory View")
 
-You can select which segment to view and scroll through the memory words (as in
-the online Venus version).
+The Memory view lists the memory from high addresses at the top down to 0x0:
+stack, heap, data and text, each under its own heading. Every row shows the
+address, the bytes in memory order, their value as an unsigned number, and an
+ASCII column like `hexdump -C` (the instruction replaces both in the text segment). The row containing `sp` carries an `sp`
+tag; words changed since the last stop are highlighted. Runs of free or
+zero memory fold into one row. A run of fewer than 100 bytes shows its rows
+when you click "show"; "hide" on its first row folds it again.
+
+Type an address and press Enter to jump there: hex (`0x10000000`), decimal, a
+register (`sp`, `a0`, `x2`), a label (`msg`), each optionally with `+` or `-` a
+number (`sp+8`, `msg-4`). The target row scrolls to the middle; inside folded
+memory, 50 rows around it unfold. "Byte", "Halfword" and "Word" set the row
+width to 1, 2 or 4 bytes. "Labels" shows the Label column, and "Follow sp"
+scrolls to `sp` at every stop.
+
+The button "Classic view" at the top switches to the old layout, "New view"
+switches back. The button changes only the open view; the setting
+`riscv-venus.memoryView.layout` (`new` or `classic`) picks the layout when the
+view opens.
 
 ### Accessing registers
 

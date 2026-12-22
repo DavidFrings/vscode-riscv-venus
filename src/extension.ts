@@ -94,6 +94,12 @@ export function activate(context: vscode.ExtensionContext) {
 		MemoryUI.getInstance().show();
 	}));
 
+	// test hook: e2e tests run outside this bundle and reach the Memory view only through a command (not in package.json)
+	if (context.extensionMode === vscode.ExtensionMode.Test) {
+		context.subscriptions.push(vscode.commands.registerCommand('riscv-venus.memoryTestHook', (message?: any) =>
+			MemoryUI.getInstance().testMessage(message)));
+	}
+
 	context.subscriptions.push(vscode.commands.registerCommand('riscv-venus.openTerminal', async config => {
 		venusTerminal.show();
 	}));

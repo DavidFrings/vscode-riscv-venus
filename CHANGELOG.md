@@ -1,4 +1,5 @@
 ## Unreleased
+* Memory view: hexdump-style Value (right-aligned unsigned number) and ASCII columns instead of Content
 * Venus Options: clearer icons (list-tree, lightbulb, database, circuit-board, robot, output)
 * Diagnostics: report every assembler error and undefined label, not just the first
 * Show Venus assembler errors in the editor while you type (setting riscv-venus.diagnostics.enabled)
@@ -20,6 +21,8 @@
 * Walkthrough "Get started with RISC-V Venus".
 * LED Matrix, Robot and Seven Segment Board share one webview base class and use a Content Security Policy.
 * Views follow the VS Code color theme; switched-off LEDs are visible in dark themes.
+* New Memory view: one scrolling list from the stack down to 0x0 with segment headings, an `sp` tag and changed words; free and zero memory folds, gaps under 100 bytes open with a click; row width Byte/Halfword/Word, optional Label column, Follow sp; the address field takes hex, decimal, registers, labels and `sp+8`.
+* The classic Memory view stays available: switch with the button in the view, set the default with `riscv-venus.memoryView.layout`.
 
 ## 1.9.3
 * Publish to Open VSX via trusted publishing
