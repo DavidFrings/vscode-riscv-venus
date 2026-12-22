@@ -218,8 +218,9 @@ suite('Terminal input ecall state (0x130/0x131)', () => {
   });
 });
 
-suite('Memory UI address handling', () => {
-  // The real simulator would start its own driver load in this test process; a stub memory is enough here.
+suite('Memory view without a program', () => {
+  // The real simulator would start its own driver load in this test process. The stub has the shape of the real
+  // driver before any debug session: a simulator with an empty linked program (text size 0), nothing throws.
   const simPath = require.resolve('../../runtime/riscvSimulator');
   const uiPath = require.resolve('../../memoryui/memoryUI');
   const saved = { sim: require.cache[simPath], ui: require.cache[uiPath] };
@@ -227,7 +228,13 @@ suite('Memory UI address handling', () => {
 
   suiteSetup(() => {
     delete require.cache[uiPath];
-    require.cache[simPath] = { id: simPath, filename: simPath, loaded: true, exports: { driver: { loadByte: () => 0 } } } as any;
+    require.cache[simPath] = { id: simPath, filename: simPath, loaded: true, exports: {
+      driver: {
+        sim: { linkedProgram: { prog: { textSize: 0, dataSize: 0 } }, getPC: () => 0, getHeapEnd: () => 0x10008000 },
+        getInstructions: () => [], getRegister: () => 0, loadWord: () => 0,
+      },
+      venus_main: { venusbackend: { riscv: { MemorySegments: { TEXT_BEGIN: 0, STATIC_BEGIN: 0x10000000, HEAP_BEGIN: 0x10008000, STACK_BEGIN: 0x7ffffff0 } } } },
+    } } as any;
     memoryUi = require('../../memoryui/memoryUI').MemoryUI;
   });
 
@@ -246,6 +253,7 @@ suite('Memory UI address handling', () => {
     visible: true,
     webview: {
       html: '',
+      cspSource: 'vscode-resource:',
       asWebviewUri: (u: vscode.Uri) => u,
       postMessage: (m: any) => { posted.push(m); return Promise.resolve(true); },
       onDidReceiveMessage: (h: Handler) => { handler = h; return { dispose() { } }; },
@@ -255,6 +263,99 @@ suite('Memory UI address handling', () => {
     reveal() { },
     dispose() { },
   });
+
+  /** Sends a message and returns the model of the latest loadState. */
+  const send = (msg: any) => {
+    posted.length = 0;
+    handler(msg);
+    assert.strictEqual(posted[posted.length - 1].command, 'loadState');
+    return posted[posted.length - 1].model;
+  };
+
+  setup(() => {
+    posted = [];
+    orig = vscode.window.createWebviewPanel;
+    (vscode.window as any).createWebviewPanel = () => fakePanel();
+    memoryUi.instance = undefined; // an instance without panel would throw on dispose
+    memoryUi.createNewInstance(root).show();
+  });
+
+  teardown(() => {
+    memoryUi.instance?.dispose();
+    (vscode.window as any).createWebviewPanel = orig;
+  });
+
+  test('a stop and a resize post an empty model, no exception', () => {
+    posted.length = 0;
+    memoryUi.getInstance().update();
+    assert.deepStrictEqual(posted[0].model.rows, []);
+    const model = send({ command: 'setRows', rows: 12 });
+    assert.deepStrictEqual(model.rows, []);
+    assert.strictEqual(model.order, 'desc');
+    assert.strictEqual(model.mode, 'words');
+    assert.strictEqual(model.followSp, false);
+    assert.strictEqual(model.error, undefined);
+  });
+
+  test('goto without a program reports an error once', () => {
+    assert.strictEqual(send({ command: 'goto', text: 'sp' }).error, 'No program loaded.');
+    assert.strictEqual(send({ command: 'setRows', rows: 10 }).error, undefined);
+  });
+
+  test('mode, order and follow sp are taken over, invalid values ignored', () => {
+    assert.strictEqual(send({ command: 'setMode', mode: 'bytes' }).mode, 'bytes');
+    assert.strictEqual(send({ command: 'setMode', mode: 'nope' }).mode, 'bytes');
+    assert.strictEqual(send({ command: 'setOrder', order: 'asc' }).order, 'asc');
+    assert.strictEqual(send({ command: 'setOrder', order: 'up' }).order, 'asc');
+    assert.strictEqual(send({ command: 'followSp', on: true }).followSp, true);
+    posted.length = 0;
+    handler({ command: 'unknown' });
+    assert.strictEqual(posted.length, 0);
+  });
+});
+
+suite('Memory UI address handling (classic view)', () => {
+  // The real simulator would start its own driver load in this test process; a stub memory is enough here.
+  const layout = () => vscode.workspace.getConfiguration('riscv-venus').inspect('memoryView.layout')?.globalValue;
+  const simPath = require.resolve('../../runtime/riscvSimulator');
+  const uiPath = require.resolve('../../memoryui/memoryUI');
+  const saved = { sim: require.cache[simPath], ui: require.cache[uiPath] };
+  let memoryUi: typeof import('../../memoryui/memoryUI').MemoryUI;
+
+  suiteSetup(async () => {
+    await vscode.workspace.getConfiguration('riscv-venus').update('memoryView.layout', 'classic', vscode.ConfigurationTarget.Global);
+    delete require.cache[uiPath];
+    require.cache[simPath] = { id: simPath, filename: simPath, loaded: true, exports: { driver: { loadByte: () => 0 } } } as any;
+    memoryUi = require('../../memoryui/memoryUI').MemoryUI;
+  });
+
+  suiteTeardown(async () => {
+    await vscode.workspace.getConfiguration('riscv-venus').update('memoryView.layout', undefined, vscode.ConfigurationTarget.Global);
+    for (const [p, e] of [[simPath, saved.sim], [uiPath, saved.ui]] as const) {
+      if (e) { require.cache[p] = e; } else { delete require.cache[p]; }
+    }
+  });
+
+  type Handler = (m: any) => void;
+  let handler: Handler;
+  let posted: any[];
+  let orig: typeof vscode.window.createWebviewPanel;
+
+  let panel: any;
+  const fakePanel = () => panel = {
+    visible: true,
+    webview: {
+      html: '',
+      cspSource: 'vscode-resource:',
+      asWebviewUri: (u: vscode.Uri) => u,
+      postMessage: (m: any) => { posted.push(m); return Promise.resolve(true); },
+      onDidReceiveMessage: (h: Handler) => { handler = h; return { dispose() { } }; },
+    },
+    onDidDispose: () => ({ dispose() { } }),
+    onDidChangeViewState: () => ({ dispose() { } }),
+    reveal() { },
+    dispose() { },
+  };
 
   /** Sends a message and returns [first, centre] row address of the latest update. */
   const send = (msg: any) => {
@@ -316,10 +417,24 @@ suite('Memory UI address handling', () => {
 
   test('bytes per row and display type change the formatting', () => {
     send({ command: 'moveMemoryLocation', memAddress: '0' });
-    assert.strictEqual(send({ command: 'updateBytesPerRow', bytesPerRow: 8 }).lines[0].bytes.length, 8);
+    assert.strictEqual(send({ command: 'updateBytesPerRow', bytesPerRow: '2' }).lines[0].bytes.length, 2);
+    assert.strictEqual(send({ command: 'updateBytesPerRow', bytesPerRow: 8 }).lines[0].bytes.length, 2, 'only 1, 2 and 4');
     send({ command: 'updateDisplayType', displayType: 'Binary' });
     assert.ok(send({ command: 'moveMemoryJump', segment: 'Text' }).lines[6].bytes.every((b: string) => /^[01]{8}$/.test(b)));
     send({ command: 'updateDisplayType', displayType: 'Bogus' });
     assert.ok(send({ command: 'moveMemoryJump', segment: 'Text' }).lines[6].bytes.every((b: string) => /^[01]{8}$/.test(b)));
+  });
+
+  test('the setting opens the classic template, the switch changes only the open panel', () => {
+    assert.match(panel.webview.html, /memoryClassic\.js/);
+    send({ command: 'moveMemoryLocation', memAddress: '1000' });
+    posted.length = 0;
+    handler({ command: 'setLayout', layout: 'new' });
+    assert.match(panel.webview.html, /memoryNew\.js/);
+    assert.strictEqual(posted[posted.length - 1].command, 'loadState');
+    handler({ command: 'setLayout', layout: 'classic' });
+    assert.match(panel.webview.html, /memoryClassic\.js/);
+    assert.strictEqual(posted[posted.length - 1].lines[6].rowAddr, 0x1000, 'address kept across both switches');
+    assert.strictEqual(layout(), 'classic');
   });
 });
