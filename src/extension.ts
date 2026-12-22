@@ -65,9 +65,14 @@ export function activate(context: vscode.ExtensionContext) {
 	context.subscriptions.push(registerCloseTerminalOnEdit());
 
 	context.subscriptions.push(vscode.commands.registerCommand('riscv-venus.debugFile', async () => {
-		const doc = vscode.window.activeTextEditor?.document;
+		// the walkthrough page is the active editor when its button is clicked, so fall back to a visible riscv editor
+		const doc = (vscode.window.activeTextEditor ?? vscode.window.visibleTextEditors.find(e => e.document.languageId === 'riscv'))?.document;
 		if (!doc || doc.languageId !== 'riscv') {
 			vscode.window.showInformationMessage('Open a RISC-V assembly file to run it.');
+			return false;
+		}
+		if (doc.isUntitled || doc.uri.scheme !== 'file') {
+			vscode.window.showInformationMessage('Save the RISC-V file before running it.');
 			return false;
 		}
 		return vscode.debug.startDebugging(vscode.workspace.getWorkspaceFolder(doc.uri), {

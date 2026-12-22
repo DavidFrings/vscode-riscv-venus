@@ -53,6 +53,13 @@ suite('Phase 3', () => {
     assert.strictEqual(vscode.debug.activeDebugSession, undefined);
   });
 
+  test('debugFile refuses an untitled riscv document', async () => {
+    const doc = await vscode.workspace.openTextDocument({ language: 'riscv', content: 'li a0, 10\necall\n' });
+    await vscode.window.showTextDocument(doc);
+    assert.strictEqual(await vscode.commands.executeCommand('riscv-venus.debugFile'), false);
+    assert.strictEqual(vscode.debug.activeDebugSession, undefined);
+  });
+
   test('debugFile is in the editor run menu', () => {
     const menus = vscode.extensions.getExtension(`${pkg.publisher}.${pkg.name}`)!.packageJSON.contributes.menus;
     const hit = (menus['editor/title/run'] as any[]).find(m => m.command === 'riscv-venus.debugFile');

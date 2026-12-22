@@ -92,7 +92,8 @@ export class VenusDebugSession extends LoggingDebugSession {
 	// we don't support multiple threads, so we can use a hardcoded ID for the default thread
 	private static _threadId = 1;
 	/** True from the start of launchRequest until the session is disconnected or disposed. */
-	public static running = false;
+	private static current: VenusDebugSession | undefined;
+	public static get running(): boolean { return VenusDebugSession.current !== undefined; }
 	// a Mock runtime (or debugger)
 	private _runtime: VenusRuntime;
 	private _variableHandles = new Handles<string>();
@@ -238,7 +239,7 @@ export class VenusDebugSession extends LoggingDebugSession {
 	}
 
 	protected async launchRequest(response: DebugProtocol.LaunchResponse, args: LaunchRequestArguments) {
-		VenusDebugSession.running = true;
+		VenusDebugSession.current = this;
 
 		venusTerminal.appendText('\n');
 		venusTerminal.appendText(`-------------------------------------------------------------------------------------------\n`);
@@ -688,12 +689,12 @@ export class VenusDebugSession extends LoggingDebugSession {
 		venusTerminal.appendText(`-------------------------------------------------------------------------------------------\n`);		
 		venusTerminal.appendText('\n');		
 		
-		VenusDebugSession.running = false; // after the appendText calls, they re-create the terminal
+		if (VenusDebugSession.current === this) { VenusDebugSession.current = undefined; } // after the appendText calls, they re-create the terminal
 		this.sendResponse(response);
 	}
 
 	public dispose(): void {
-		VenusDebugSession.running = false;
+		if (VenusDebugSession.current === this) { VenusDebugSession.current = undefined; }
 		super.dispose();
 	}
 
@@ -717,9 +718,6 @@ export class VenusDebugSession extends LoggingDebugSession {
 		AssemblyView.getInstance().updateDisassemblyView(this._runtime, false);
 	}
 
-	/** Opens the view given in "view". The paremeter view maps to the view launch paramter in package.json
-	 * TODO: Make the ViewColumn an option.
-	*/
 	private openOnFirstEcall(view: string) {
 		if (workspace.getConfiguration('riscv-venus').get('openViewsOnEcall') && !this._openedViews.has(view)) {
 			this._openedViews.add(view);
@@ -729,6 +727,9 @@ export class VenusDebugSession extends LoggingDebugSession {
 		}
 	}
 
+	/** Opens the view given in "view". The paremeter view maps to the view launch paramter in package.json
+	 * TODO: Make the ViewColumn an option.
+	*/
 	private async openView(view: string) {
 
 		if (view === "LED Matrix")
