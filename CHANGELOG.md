@@ -8,6 +8,7 @@
 * Group commands under the Venus category, remove template "Activate Extension" command
 * Venus Options: add Terminal, icons, expand Views by default
 * Throttle LED matrix, 7-segment and robot view updates to reduce UI freezes (#107)
+* Run programs much faster by default; new setting riscv-venus.maxInstructionsPerSecond restores the old pacing
 
 ## 1.9.3
 * Publish to Open VSX via trusted publishing
