@@ -1,0 +1,225 @@
+import * as fs from 'fs';
+
+/** Pure data layer of the Memory view: the extension builds this model, the webview only formats it. */
+
+export type Segment = 'text' | 'data' | 'heap' | 'stack' | 'free';
+
+export interface Segments { textBegin: number; textEnd: number; dataBegin: number; heapBegin: number; heapEnd: number; stackBegin: number; }
+
+export interface MemorySource {
+	/** 32-bit word at `addr` (any sign; the model reads it as unsigned little endian). */
+	loadWord(addr: number): number;
+	regs: Record<string, number>;
+	pc: number;
+	labels: Record<string, number>;
+	segments: Segments;
+	disasm(addr: number): string | undefined;
+}
+
+export interface MemoryRow {
+	addr: number;
+	/** 4 bytes in words mode, 16 in bytes mode, in memory order. */
+	bytes: number[];
+	segment: Segment;
+	labels: string[];
+	regs: string[];
+	changed: boolean;
+	disasm?: string;
+}
+
+/** Collapsed run of empty rows; `gapTo` is the last byte (inclusive). */
+export interface GapRow { gapFrom: number; gapTo: number; }
+
+export interface MemoryView { anchor: number; rows: number; order: 'desc' | 'asc'; mode: 'words' | 'bytes'; followSp?: boolean; }
+
+export interface MemoryModel {
+	segments: Segments & { sp: number; gp: number; pc: number };
+	rows: (MemoryRow | GapRow)[];
+	order: 'desc' | 'asc';
+	mode: 'words' | 'bytes';
+	followSp: boolean;
+	error?: string;
+}
+
+export const ABI_NAMES = ['zero', 'ra', 'sp', 'gp', 'tp', 't0', 't1', 't2', 's0', 's1', 'a0', 'a1', 'a2', 'a3', 'a4', 'a5',
+	'a6', 'a7', 's2', 's3', 's4', 's5', 's6', 's7', 's8', 's9', 's10', 's11', 't3', 't4', 't5', 't6'];
+
+const MAX_ADDR = 0xFFFFFFFF;
+const NUM = '0[xX][0-9a-fA-F]+|\\d+';
+const ADDRESS = new RegExp(`^\\s*([A-Za-z_.$][\\w.$]*|${NUM})\\s*(?:([+-])\\s*(${NUM}))?\\s*$`);
+
+/** Parses `0x…`, decimal, a register (`sp`, `x2`, `fp`), a label, each optionally followed by `+`/`-` a number. */
+export function parseAddress(text: string, regs: Record<string, number>, labels: Record<string, number>): { addr: number } | { error: string } {
+	if (!text.trim()) { return { error: 'Enter an address, a register or a label.' }; }
+	const m = ADDRESS.exec(text);
+	if (!m) { return { error: `Invalid address: ${text.trim()}` }; }
+	const [, base, sign, offset] = m;
+	let value: number | undefined;
+	if (/^\d|^0[xX]/.test(base)) {
+		value = Number(base);
+	} else {
+		const xReg = /^x(\d+)$/.exec(base);
+		const reg = xReg ? ABI_NAMES[Number(xReg[1])] : base === 'fp' ? 's0' : base;
+		value = reg !== undefined && reg in regs ? regs[reg] >>> 0 : labels[base];
+		if (value === undefined) { return { error: `Unknown register or label: ${base}` }; }
+	}
+	if (sign) { value += (sign === '+' ? 1 : -1) * Number(offset); }
+	if (!Number.isFinite(value) || value < 0 || value > MAX_ADDR) { return { error: `Address out of range: ${text.trim()}` }; }
+	return { addr: value };
+}
+
+/**
+ * Rows from `view.anchor` in display order: `desc` walks down (anchor row on top), `asc` walks up.
+ * Registers other than `zero` mark the row they point into, unless they hold 0.
+ * Four or more consecutive empty rows (outside text, zero, no label or register) of one segment become one gap row.
+ * `prev` holds the word values of the last stop; a row is `changed` if one of its words differs.
+ */
+export function buildMemoryModel(src: MemorySource, view: MemoryView, prev?: Map<number, number>): MemoryModel {
+	const size = view.mode === 'bytes' ? 16 : 4;
+	const step = view.order === 'desc' ? -size : size;
+	const rowOf = (a: number) => a - (a % size);
+	const s = src.segments;
+	const sp = (src.regs.sp ?? s.stackBegin) >>> 0;
+	const stackLow = Math.min(sp, s.stackBegin);
+
+	const segmentOf = (a: number): Segment =>
+		a >= s.textBegin && a < s.textEnd ? 'text'
+			: a >= s.dataBegin && a < s.heapBegin ? 'data'
+				: a >= s.heapBegin && a < s.heapEnd ? 'heap'
+					: a >= stackLow && a < 0x80000000 ? 'stack' : 'free';
+
+	const mark = (map: Map<number, string[]>, addr: number, name: string) => {
+		const r = rowOf(addr >>> 0);
+		map.set(r, [...(map.get(r) ?? []), name]);
+	};
+	const labelsAt = new Map<number, string[]>();
+	for (const [name, addr] of Object.entries(src.labels)) { mark(labelsAt, addr, name); }
+	const regsAt = new Map<number, string[]>();
+	// registers holding 0 are not pointers; marking them would pile every unused register onto address 0
+	for (const [name, value] of Object.entries(src.regs)) { if (name !== 'zero' && value !== 0) { mark(regsAt, value, name); } }
+	mark(regsAt, src.pc, 'pc');
+
+	// Rows where the segment can change or that carry a mark; free space is skipped from one stop to the next.
+	const stops = new Set<number>([0, rowOf(MAX_ADDR), ...labelsAt.keys(), ...regsAt.keys()]);
+	for (const b of [s.textBegin, s.textEnd, s.dataBegin, s.heapBegin, s.heapEnd, stackLow, 0x80000000]) {
+		stops.add(rowOf(b));
+		if (b > 0) { stops.add(rowOf(b - 1)); }
+	}
+	const sortedStops = [...stops].sort((x, y) => x - y);
+	const nextStop = (a: number) => step > 0
+		? sortedStops.find(x => x > a) ?? MAX_ADDR + 1
+		: [...sortedStops].reverse().find(x => x < a) ?? -size;
+
+	const words = (a: number) => {
+		const w: number[] = [];
+		for (let i = 0; i < size; i += 4) { w.push(src.loadWord(a + i) >>> 0); }
+		return w;
+	};
+	const isEmpty = (a: number, seg: Segment) => seg !== 'text' && !labelsAt.has(a) && !regsAt.has(a)
+		// shortcut: free space is assumed empty and never read, so stores outside the segments are hidden; read it if that matters
+		&& (seg === 'free' || words(a).every(w => w === 0));
+	const inRange = (a: number) => a >= 0 && a <= MAX_ADDR;
+
+	const row = (a: number): MemoryRow => {
+		const ws = words(a);
+		const segment = segmentOf(a);
+		const r: MemoryRow = {
+			addr: a,
+			bytes: ws.flatMap(w => [w & 0xff, (w >>> 8) & 0xff, (w >>> 16) & 0xff, w >>> 24]),
+			segment,
+			labels: labelsAt.get(a) ?? [],
+			regs: regsAt.get(a) ?? [],
+			changed: ws.some((w, i) => { const p = prev?.get(a + 4 * i); return p !== undefined && (p >>> 0) !== w; }),
+		};
+		if (segment === 'text' && size === 4) { r.disasm = src.disasm(a); }
+		return r;
+	};
+
+	const rows: (MemoryRow | GapRow)[] = [];
+	let a = rowOf(Math.min(Math.max(view.anchor, 0), MAX_ADDR));
+	while (rows.length < view.rows && inRange(a)) {
+		const seg = segmentOf(a);
+		let b = a;
+		while (inRange(b) && segmentOf(b) === seg && isEmpty(b, seg)) {
+			b = seg === 'free' ? nextStop(b) : b + step;
+		}
+		if (Math.abs(b - a) >= 4 * size) {
+			rows.push({ gapFrom: Math.min(a, b - step), gapTo: Math.max(a, b - step) + size - 1 });
+			a = b;
+			continue;
+		}
+		for (const end = b === a ? a + step : b; a !== end && rows.length < view.rows; a += step) { rows.push(row(a)); }
+	}
+
+	return {
+		segments: { ...s, sp, gp: (src.regs.gp ?? 0) >>> 0, pc: src.pc >>> 0 },
+		rows,
+		order: view.order,
+		mode: view.mode,
+		followSp: !!view.followSp,
+	};
+}
+
+interface Cached { sim: unknown; labels: Record<string, number>; disasm: Map<number, string>; }
+let cache: Cached | undefined;
+
+/**
+ * Labels (global and local) of the debugged file. The linked program keeps only `.globl` labels, so the file is
+ * assembled again, like the diagnostics do. Imported files (`.import`) contribute no labels.
+ */
+function programLabels(simulator: any, file: string | undefined): Record<string, number> {
+	const labels: Record<string, number> = {};
+	if (!file) { return labels; }
+	const seg = simulator.venus_main.venusbackend.riscv.MemorySegments;
+	const { STATIC_BEGIN, TEXT_BEGIN } = seg;
+	try {
+		// shortcut: reads the file from disk once per debug session; edits saved before the first view update shift labels
+		const out = simulator.venus_main.venusbackend.assembler.Assembler.assemble_6hosri$(fs.readFileSync(file).toString());
+		const it = out.prog.labels.entries.iterator();
+		while (it.hasNext()) {
+			const e = it.next();
+			// text labels are offsets from the text start, data labels absolute
+			labels[e.key] = e.value >= seg.STATIC_BEGIN ? e.value : e.value + TEXT_BEGIN;
+		}
+	} catch {
+		// no labels rather than no Memory view
+	} finally {
+		seg.STATIC_BEGIN = STATIC_BEGIN;
+		seg.TEXT_BEGIN = TEXT_BEGIN;
+	}
+	return labels;
+}
+
+/** Reads the running simulator. Labels and disassembly are computed once per simulator instance. */
+export function simulatorSource(): MemorySource {
+	const simulator = require('../runtime/riscvSimulator');
+	const driver = simulator.driver;
+	const sim = driver.sim;
+	const ms = simulator.venus_main.venusbackend.riscv.MemorySegments;
+	if (!cache || cache.sim !== sim) {
+		const instructions: { pc: number; basicCode: string; sourceFile: string }[] = driver.getInstructions();
+		cache = {
+			sim,
+			labels: programLabels(simulator, instructions[0]?.sourceFile),
+			disasm: new Map(instructions.map(i => [i.pc, i.basicCode])),
+		};
+	}
+	const { labels, disasm } = cache;
+	const regs: Record<string, number> = {};
+	ABI_NAMES.forEach((name, id) => { regs[name] = Number(driver.getRegister(id)) >>> 0; });
+	return {
+		loadWord: addr => driver.loadWord(addr),
+		regs,
+		pc: sim.getPC() >>> 0,
+		labels,
+		segments: {
+			textBegin: ms.TEXT_BEGIN,
+			textEnd: ms.TEXT_BEGIN + sim.linkedProgram.prog.textSize,
+			dataBegin: ms.STATIC_BEGIN,
+			heapBegin: ms.HEAP_BEGIN,
+			heapEnd: Number(sim.getHeapEnd()),
+			stackBegin: ms.STACK_BEGIN,
+		},
+		disasm: addr => disasm.get(addr),
+	};
+}
