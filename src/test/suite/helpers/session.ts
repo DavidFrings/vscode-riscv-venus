@@ -137,13 +137,16 @@ export async function stackTop(s: TestSession): Promise<{ line: number, name: st
   return { line: top.line, name: top.name };
 }
 
-/** Value string of a register (e.g. 'a0') in the first scope of the top frame. */
+/** Value string of a register in the top frame; names look like 'x10 (a0)  ', so 'a0' and 'x10' both match. */
 export async function register(s: TestSession, name: string): Promise<string> {
   const top = (await frames(s))[0];
   const { scopes } = await s.session.customRequest('scopes', { frameId: top.id });
   for (const scope of scopes) {
     const { variables } = await s.session.customRequest('variables', { variablesReference: scope.variablesReference });
-    const v = variables.find((x: any) => x.name === name);
+    const v = variables.find((x: any) => {
+      const n: string = x.name.trim();
+      return n === name || n.split(/[\s()]+/).includes(name);
+    });
     if (v) { return v.value; }
   }
   throw new Error('register not found: ' + name);
