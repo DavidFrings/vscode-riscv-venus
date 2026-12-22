@@ -725,7 +725,7 @@ export class VenusDebugSession extends LoggingDebugSession {
 		if (view === "LED Matrix")
 			{VenusLedMatrixUI.getInstance().show(ViewColumn.Two);}
 		else if (view === "Robot")
-			{VenusRobotUI.getInstance().show(ViewColumn.Two);}
+			{VenusRobotUI.getInstance().show();} // no column: Robot always opened Beside here
 		else if (view === "Seven Segment Board")
 			{VenusSevenSegBoardUI.getInstance().show(ViewColumn.Two);}
 		else if (view === "Assembly")
