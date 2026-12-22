@@ -189,6 +189,30 @@ suite('Diagnostics', () => {
 		assert.strictEqual(d.range.start.line, 1);
 	});
 
+	test('the disassembly document of a session is not linted', async function () {
+		this.timeout(120000);
+		const s = await startSession(writeProgram('li a0, 1\nli a0, 10\necall\n'));
+		try {
+			await s.waitFor('terminated');
+		} finally {
+			await s.stop();
+		}
+		await sleep(SETTLE_MS);
+		const asm = vscode.languages.getDiagnostics().filter(([uri, d]) => uri.scheme === 'venus_asm' && d.length > 0);
+		assert.deepStrictEqual(asm.map(([uri]) => uri.toString()), []);
+	});
+
+	test('a label named like an RV64 instruction is not flagged', async () => {
+		const doc = await open('.data\nld:\n.word 5\nsd: .word 6\n.text\nmain:\n  li a0, 10\n  ecall\n');
+		await sleep(SETTLE_MS);
+		assert.deepStrictEqual(vscode.languages.getDiagnostics(doc.uri).map(d => d.message), []);
+	});
+
+	test('rdcycle is reported as not supported (RV32IM only)', async () => {
+		const d = await single('main:\n  rdcycle a0\n');
+		assert.strictEqual(d.message, 'rdcycle: Not supported by Venus (RV32IM)');
+	});
+
 	test('no lint while a Venus session runs, lint again after it ends', async function () {
 		this.timeout(120000);
 		const doc = await open('main:\n  li a0, 10\n  ecall\n');

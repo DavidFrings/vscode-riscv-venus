@@ -18,6 +18,7 @@ const NOT_RV32IM = new RegExp('^(' + [
 	'(lr|sc)\\.[wd][a-z.]*', 'amo[a-z]+\\.[wd][a-z.]*',
 	'(addi|slli|srli|srai|add|sub|sll|srl|sra|mul|div|divu|rem|remu)w', 'ld', 'sd', 'lwu',
 	'csr[rwsc][a-z]*', 'mret', 'uret', 'sret', 'wfi', 'sfence\\.vma',
+	'rd(cycle|time|instret)h?',
 ].join('|') + ')$');
 
 interface Problem { line: number; message: string; isError: boolean; }
@@ -34,7 +35,7 @@ function flagNotRV32IM(text: string, problems: Problem[]): Problem[] {
 	const flagged = new Map<number, string>();
 	text.split('\n').forEach((l, i) => {
 		// mnemonic after any labels; directives start with '.' and do not match
-		const m = /^\s*(?:[\w.$]+:\s*)*([A-Za-z][\w.]*)/.exec(l.replace(/#.*/, ''))?.[1];
+		const m = /^\s*(?:[\w.$]+:\s*)*([A-Za-z][\w.]*)(?![\w.]*:)/.exec(l.replace(/#.*/, ''))?.[1];
 		if (m && NOT_RV32IM.test(m.toLowerCase())) { flagged.set(i + 1, m); }
 	});
 	return problems.filter(p => !flagged.has(p.line)).concat(
@@ -115,6 +116,8 @@ export function registerVenusDiagnostics(): vscode.Disposable {
 	};
 	const schedule = (doc: vscode.TextDocument) => {
 		if (doc.languageId !== 'riscv') { return; }
+		// only files the user edits: not the disassembly view (venus_asm), git or diff documents
+		if (doc.uri.scheme !== 'file' && doc.uri.scheme !== 'untitled') { collection.delete(doc.uri); return; }
 		const key = doc.uri.toString();
 		clearTimeout(timers.get(key));
 		timers.set(key, setTimeout(() => update(doc), DEBOUNCE_MS));
