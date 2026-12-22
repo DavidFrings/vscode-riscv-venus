@@ -63,23 +63,23 @@ export class VenusSevenSegBoardUI {
 		}
 	}
 
-	public show(column? : vscode.ViewColumn) {
+	public show(column? : vscode.ViewColumn, preserveFocus? : boolean) {
 		VenusSevenSegBoardUI._uiState.reset()
 		// If we already have a panel, show it.
 		if (VenusSevenSegBoardUI.instance?._panel) {
-			VenusSevenSegBoardUI.instance._panel.reveal();
+			VenusSevenSegBoardUI.instance._panel.reveal(undefined, preserveFocus);
 		} else {
-			this._addPanel(column);
+			this._addPanel(column, preserveFocus);
 		}
 	}
 
-	private _addPanel(column? : vscode.ViewColumn) {
+	private _addPanel(column? : vscode.ViewColumn, preserveFocus? : boolean) {
 
 		// Otherwise, create a new panel.
 		const panel = vscode.window.createWebviewPanel(
 			VenusSevenSegBoardUI.viewType,
 			'Seven Segment Board',
-			column ? column : vscode.ViewColumn.Beside,
+			{ viewColumn: column ? column : vscode.ViewColumn.Beside, preserveFocus: !!preserveFocus },
 			{
 				// Enable javascript in the webview
 				enableScripts: true,

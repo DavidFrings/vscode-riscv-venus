@@ -20,6 +20,8 @@ Alternatively, you can install it via VS Code Quick Open (`CTRL+P`):
 
 ## Getting Started
 
+Open a RISC-V file and click the play button in the editor title to run it. A short tour of the extension is available via "Help: Get Started" > "Get started with RISC-V Venus". Two settings control the automatic behaviour: `riscv-venus.openViewsOnEcall` opens the LED Matrix, Robot and Seven Segment Board views on their first ecall, and `riscv-venus.closeTerminalOnEdit` closes the Venus Terminal when you edit a RISC-V file while no session is running.
+
 You can debug any assembler file you are editing. We recommend using the [RISC-V
 Support](https://marketplace.visualstudio.com/items?itemName=zhwu95.riscv)
 extension for syntax highlighting.

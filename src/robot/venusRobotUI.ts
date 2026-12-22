@@ -62,22 +62,22 @@ export class VenusRobotUI {
 		}
 	}
 
-	public show(column? : vscode.ViewColumn) {
+	public show(column? : vscode.ViewColumn, preserveFocus? : boolean) {
 		// If we already have a panel, show it.
 		if (VenusRobotUI.instance?._panel) {
-			VenusRobotUI.instance._panel.reveal();
+			VenusRobotUI.instance._panel.reveal(undefined, preserveFocus);
 		} else {
-			this._addPanel();
+			this._addPanel(column, preserveFocus);
 		}
 	}
 
-	private _addPanel(column? : vscode.ViewColumn) {
+	private _addPanel(column? : vscode.ViewColumn, preserveFocus? : boolean) {
 
 		// Otherwise, create a new panel.
 		const panel = vscode.window.createWebviewPanel(
 			VenusRobotUI.viewType,
 			'Robot',
-			column ? column : vscode.ViewColumn.Beside,
+			{ viewColumn: column ? column : vscode.ViewColumn.Beside, preserveFocus: !!preserveFocus },
 			{
 				// Enable javascript in the webview
 				enableScripts: true,
