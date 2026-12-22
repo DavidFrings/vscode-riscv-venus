@@ -46,7 +46,7 @@ suite('Unit: webview', () => {
   test('LED off colour is not black', () => {
     const js = fs.readFileSync(path.join(root, 'src/ledmatrix/venusLedMatrixUI.js'), 'utf8');
     const offColor = js.match(/static offColor\s*=\s*`([^`]+)`/)![1];
-    const body = js.match(/function ledFill[\s\S]*?\n}\n/)![0];
+    const body = js.match(/function ledFill[\s\S]*?\r?\n}\r?\n/)![0];
     const ledFill = new Function('LedMatrix', `${body}; return ledFill;`)({ offColor });
     assert.notStrictEqual(ledFill(0), '#000000');
     assert.strictEqual(ledFill(0), offColor);
