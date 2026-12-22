@@ -2,6 +2,8 @@ import * as vscode from 'vscode';
 import simulator = require('../runtime/riscvSimulator');
 import { VenusDebugSession } from '../venusDebug';
 
+const kotlin = require('kotlin');
+
 const DEBOUNCE_MS = 300;
 // Assembling 20 000 lines takes ~0.5 s and blocks the extension host, so large files are linted on open/save only.
 const LARGE_FILE_LINES = 5000;
@@ -20,8 +22,19 @@ function cleanMessage(raw: string): string {
 	return name && EXTENSION_MNEMONIC.test(name.toLowerCase()) ? `${name}: Not supported by Venus (RV32IM)` : msg;
 }
 
+/** 1-based lines whose operands use `label` (comments and the definition `label:` ignored). */
+function linesUsing(text: string, label: string): number[] {
+	const lines: number[] = [];
+	text.split('\n').forEach((l, i) => {
+		const tokens = l.replace(/#.*/, '').replace(/^\s*[\w.$]+:/, '').trim().split(/[\s,()]+/);
+		if (tokens.slice(1).includes(label)) { lines.push(i + 1); }
+	});
+	return lines;
+}
+
 /**
- * Assembles `text` like a debug start does, without creating a simulator: assembler errors and warnings.
+ * Assembles `text` like a debug start does, without creating a simulator: assembler errors and warnings, and if
+ * there are none, the linker's "label X used but not defined" (single file only; `.import` files are skipped).
  */
 function lint(text: string): Problem[] {
 	const vb = simulator.venus_main.venusbackend;
@@ -29,6 +42,18 @@ function lint(text: string): Problem[] {
 	const problems: Problem[] = [];
 	for (const e of out.errors.toArray()) { problems.push({ line: e.line ?? -1, message: e.message ?? '', isError: true }); }
 	for (const w of out.warnings.toArray()) { problems.push({ line: w.line ?? -1, message: w.message ?? '', isError: false }); }
+	if (out.errors.isEmpty() && !/^\s*\.import\b/m.test(text)) {
+		try {
+			vb.linker.Linker.link_lpgfe$(new vb.linker.ProgramAndLibraries(kotlin.kotlin.collections.listOf_mh5how$(out.prog), simulator.driver.VFS));
+		} catch (e: any) {
+			if (!(e instanceof vb.assembler.AssemblerError)) { throw e; }
+			const label = /label (\S+) used but not defined/.exec(String(e.message))?.[1];
+			const lines = label ? linesUsing(text, label) : [];
+			for (const line of lines.length ? lines : [e.dbg?.lineNo ?? -1]) {
+				problems.push({ line, message: label ? `label ${label} used but not defined` : String(e.message), isError: true });
+			}
+		}
+	}
 	return problems;
 }
 

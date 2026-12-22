@@ -94,6 +94,31 @@ suite('Diagnostics', () => {
 		assert.match(d.message, /nowhere/);
 	});
 
+	test('jal to an undefined label is an error on the using line', async () => {
+		const d = await single('main:\n  li a0, 1\n  jal x0, nowhere\n  ecall\n');
+		assert.strictEqual(d.range.start.line, 2);
+		assert.strictEqual(d.severity, vscode.DiagnosticSeverity.Error);
+		assert.match(d.message, /nowhere/);
+	});
+
+	test('la of an undefined label is an error on the using line', async () => {
+		const d = await single('main:\n  la a0, nowhere\n  ecall\n');
+		assert.strictEqual(d.range.start.line, 1);
+		assert.match(d.message, /nowhere/);
+	});
+
+	test('every line using the undefined label is marked', async () => {
+		const doc = await open('main:\n  la a0, nowhere\n  jal ra, nowhere # nowhere again\n  ecall\n');
+		const d = await diagnostics(doc.uri, x => x.length === 2);
+		assert.deepStrictEqual(d.map(x => x.range.start.line).sort(), [1, 2]);
+	});
+
+	test('file with .import skips the label check', async () => {
+		const doc = await open('.import "lib.s"\nmain:\n  jal ra, libfunc\n  ecall\n');
+		await sleep(SETTLE_MS);
+		assert.deepStrictEqual(vscode.languages.getDiagnostics(doc.uri), []);
+	});
+
 	test('extension instruction Venus does not know is reported as unsupported', async () => {
 		const d = await single('main:\n  fmv.x.w x1, f0\n');
 		assert.strictEqual(d.range.start.line, 1);
