@@ -12,7 +12,7 @@ const printable = b => b >= 0x20 && b <= 0x7e;
 const value = bytes => String(bytes.reduceRight((v, b) => v * 256 + b, 0));
 
 /** ASCII column like hexdump -C: printable characters as themselves, everything else a dot. */
-const ascii = bytes => '|' + bytes.map(b => printable(b) ? String.fromCharCode(b) : '.').join('') + '|';
+const ascii = bytes => bytes.map(b => printable(b) ? String.fromCharCode(b) : '.').join('');
 
 const el = (tag, cls, text) => {
 	const e = document.createElement(tag);

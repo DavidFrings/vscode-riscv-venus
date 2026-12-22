@@ -93,13 +93,13 @@ suite('Unit: webview', () => {
     const pick = (name: string) => js.match(new RegExp(`const ${name} = .*`))![0];
     const { value, ascii } = new Function(`${pick('printable')}\n${pick('value')}\n${pick('ascii')}; return { value, ascii };`)();
     assert.strictEqual(value([0x48, 0x69, 0x21, 0x0a]), '169961800');
-    assert.strictEqual(ascii([0x48, 0x69, 0x21, 0x0a]), '|Hi!.|');
+    assert.strictEqual(ascii([0x48, 0x69, 0x21, 0x0a]), 'Hi!.');
     assert.strictEqual(value([0x41, 0, 0, 0]), '65', '.word 65 is a number');
-    assert.strictEqual(ascii([0x41, 0, 0, 0]), '|A...|');
+    assert.strictEqual(ascii([0x41, 0, 0, 0]), 'A...');
     assert.strictEqual(value([0xff, 0xff, 0xff, 0xff]), '4294967295', 'no signed suffix');
-    assert.strictEqual(ascii([0xff, 0xff, 0xff, 0xff]), '|....|');
+    assert.strictEqual(ascii([0xff, 0xff, 0xff, 0xff]), '....');
     assert.strictEqual(value([0xfe, 0xff]), '65534');
-    assert.strictEqual(ascii([0x41]), '|A|');
+    assert.strictEqual(ascii([0x41]), 'A');
     assert.strictEqual(value([0x80]), '128');
   });
 
