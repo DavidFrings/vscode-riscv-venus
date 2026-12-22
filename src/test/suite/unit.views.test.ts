@@ -264,12 +264,12 @@ suite('Memory view without a program', () => {
     dispose() { },
   });
 
-  /** Sends a message and returns the model of the latest loadState. */
+  /** Sends a message and returns the latest loadState. */
   const send = (msg: any) => {
     posted.length = 0;
     handler(msg);
     assert.strictEqual(posted[posted.length - 1].command, 'loadState');
-    return posted[posted.length - 1].model;
+    return posted[posted.length - 1];
   };
 
   setup(() => {
@@ -285,31 +285,39 @@ suite('Memory view without a program', () => {
     (vscode.window as any).createWebviewPanel = orig;
   });
 
-  test('a stop and a resize post an empty model, no exception', () => {
+  test('a stop and a width change post an empty list, no exception', () => {
     posted.length = 0;
     memoryUi.getInstance().update();
-    assert.deepStrictEqual(posted[0].model.rows, []);
-    const model = send({ command: 'setRows', rows: 12 });
-    assert.deepStrictEqual(model.rows, []);
-    assert.strictEqual(model.order, 'desc');
-    assert.strictEqual(model.mode, 'words');
-    assert.strictEqual(model.followSp, false);
-    assert.strictEqual(model.error, undefined);
+    assert.deepStrictEqual(posted[0].list.rows, []);
+    const state = send({ command: 'setWidth', width: 2 });
+    assert.deepStrictEqual(state.list.rows, []);
+    assert.strictEqual(state.list.width, 2);
+    assert.strictEqual(state.list.labels, false);
+    assert.strictEqual(state.followSp, false);
+    assert.strictEqual(state.error, undefined);
+    assert.strictEqual(state.scrollTo, undefined);
   });
 
   test('goto without a program reports an error once', () => {
     assert.strictEqual(send({ command: 'goto', text: 'sp' }).error, 'No program loaded.');
-    assert.strictEqual(send({ command: 'setRows', rows: 10 }).error, undefined);
+    assert.strictEqual(send({ command: 'labels', on: true }).error, undefined);
   });
 
-  test('mode, order and follow sp are taken over, invalid values ignored', () => {
-    assert.strictEqual(send({ command: 'setMode', mode: 'bytes' }).mode, 'bytes');
-    assert.strictEqual(send({ command: 'setMode', mode: 'nope' }).mode, 'bytes');
-    assert.strictEqual(send({ command: 'setOrder', order: 'asc' }).order, 'asc');
-    assert.strictEqual(send({ command: 'setOrder', order: 'up' }).order, 'asc');
+  test('width, labels and follow sp are taken over, invalid values ignored', () => {
+    assert.strictEqual(send({ command: 'setWidth', width: 1 }).list.width, 1);
+    assert.strictEqual(send({ command: 'setWidth', width: 3 }).list.width, 1);
+    assert.strictEqual(send({ command: 'setWidth', width: '4' }).list.width, 4);
+    assert.strictEqual(send({ command: 'labels', on: true }).list.labels, true);
     assert.strictEqual(send({ command: 'followSp', on: true }).followSp, true);
+    assert.deepStrictEqual(send({ command: 'unfold', gapFrom: 0x100, gapTo: 0x162 }).expanded, [{ from: 0x100, to: 0x162 }], '99 bytes');
+    assert.deepStrictEqual(send({ command: 'unfold', gapFrom: 0x100, gapTo: 0x162 }).expanded, [], 'the second click closes it');
     posted.length = 0;
+    handler({ command: 'unfold', gapFrom: 0x100, gapTo: 0x163 }); // 100 bytes
+    handler({ command: 'unfold', gapFrom: 'x', gapTo: 0x10 });
+    handler({ command: 'unfold', gapFrom: 0x20, gapTo: 0x10 });
     handler({ command: 'unknown' });
+    handler({ command: 'setRows', rows: 10 });
+    handler({ command: 'scroll', rows: 1 });
     assert.strictEqual(posted.length, 0);
   });
 });

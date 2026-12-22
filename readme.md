@@ -99,15 +99,20 @@ You can view the memory contents by opening the memory view with `CTRL+P` and
 
 ![Memory View](docs/memory.gif "Memory View")
 
-The Memory view shows a memory map (0x0 at the bottom: text, data, heap, stack)
-next to the memory rows, with labels, register markers (`sp`, `pc`, pointers)
-and words changed since the last stop. Long runs of zero words collapse into one
-row. Type an address and press Enter to jump there: hex (`0x10000000`),
-decimal, a register (`sp`, `a0`, `x2`), a label (`msg`), each optionally with
-`+` or `-` a number (`sp+8`, `msg-4`). Click a map entry to jump to it.
-"Words"/"Bytes" switches between 4 and 16 bytes per row, the order button
-between high and low addresses on top, and "Follow sp" keeps `sp` in view at
-every stop. The mouse wheel scrolls.
+The Memory view lists the memory from high addresses at the top down to 0x0:
+stack, heap, data and text, each under its own heading. Every row shows the
+address, the bytes in memory order and the content: a number, text in quotes,
+or the instruction in the text segment. The row containing `sp` carries an `sp`
+tag; words changed since the last stop are highlighted. Runs of free or
+zero memory fold into one row. A run of fewer than 100 bytes shows its rows
+when you click "show"; "hide" on its first row folds it again.
+
+Type an address and press Enter to jump there: hex (`0x10000000`), decimal, a
+register (`sp`, `a0`, `x2`), a label (`msg`), each optionally with `+` or `-` a
+number (`sp+8`, `msg-4`). The target row scrolls to the middle; inside folded
+memory, 50 rows around it unfold. "Byte", "Halfword" and "Word" set the row
+width to 1, 2 or 4 bytes. "Labels" shows the Label column, and "Follow sp"
+scrolls to `sp` at every stop.
 
 The button "Classic view" at the top switches to the old layout, "New view"
 switches back. The button changes only the open view; the setting

@@ -1,18 +1,21 @@
-// Memory view (new layout): formats the model the extension posts; all address logic lives in the extension.
+// Memory view (new layout): formats and scrolls the list the extension posts; all address logic lives in the extension.
 const vscode = acquireVsCodeApi();
 
-const RESERVED = 0x80000000;
-const SEGMENT_TITLES = { text: 'Text', data: 'Data', heap: 'Heap \u2191', stack: 'Stack \u2193', free: 'Free' };
+/** Gaps smaller than this can be opened (same limit as in memoryUI.ts). */
+const SMALL_GAP = 100;
+const SEGMENT_TITLES = { text: 'Text', data: 'Data', heap: 'Heap \u2191', stack: 'Stack \u2193' };
 
 const hex = (n, digits = 8) => (n >>> 0).toString(16).toUpperCase().padStart(digits, '0');
 const printable = b => b >= 0x20 && b <= 0x7e;
-const asciiOf = bytes => bytes.map(b => printable(b) ? String.fromCharCode(b) : '\u00b7').join('');
 
-/** Content of a data word: quoted ASCII if it looks like text, else the signed decimal value. */
-function wordContent(bytes) {
-	const texty = bytes.some(printable) && bytes.every(b => printable(b) || b === 0 || b === 9 || b === 10 || b === 13);
-	if (texty) { return '"' + asciiOf(bytes) + '"'; }
-	return String(bytes[0] | bytes[1] << 8 | bytes[2] << 16 | bytes[3] << 24);
+/** Content of a row: quoted text if it looks like text (not in text), else the unsigned value and, if different, the signed one. */
+function content(bytes, segment) {
+	const texty = segment !== 'text' && bytes.some(printable) && bytes.every(b => printable(b) || b === 0 || b === 9 || b === 10 || b === 13);
+	if (texty) { return '"' + bytes.map(b => printable(b) ? String.fromCharCode(b) : '\u00b7').join('') + '"'; }
+	const unsigned = bytes.reduceRight((v, b) => v * 256 + b, 0);
+	const bits = 8 * bytes.length;
+	const signed = unsigned >= 2 ** (bits - 1) ? unsigned - 2 ** bits : unsigned;
+	return signed === unsigned ? String(unsigned) : `${unsigned} (${signed})`;
 }
 
 const el = (tag, cls, text) => {
@@ -24,139 +27,142 @@ const el = (tag, cls, text) => {
 
 const address = document.getElementById('address');
 const error = document.getElementById('error');
-const words = document.getElementById('words');
-const bytesButton = document.getElementById('bytes');
-const order = document.getElementById('order');
+const widths = [...document.querySelectorAll('[data-width]')];
+const labels = document.getElementById('labels');
 const followSp = document.getElementById('followSp');
 const wrap = document.getElementById('table-wrap');
 const thead = document.querySelector('thead');
 const tbody = document.querySelector('tbody');
 const empty = document.getElementById('empty');
-const map = document.getElementById('map');
 
-let model;
+let state;
 address.value = vscode.getState()?.address ?? '';
 
-function goto(text) {
-	address.value = text;
-	vscode.setState({ address: text });
-	vscode.postMessage({ command: 'goto', text });
-}
-
-address.addEventListener('keydown', e => { if (e.key === 'Enter') { goto(address.value); } });
-words.addEventListener('click', () => vscode.postMessage({ command: 'setMode', mode: 'words' }));
-bytesButton.addEventListener('click', () => vscode.postMessage({ command: 'setMode', mode: 'bytes' }));
-order.addEventListener('click', () => vscode.postMessage({ command: 'setOrder', order: model?.order === 'asc' ? 'desc' : 'asc' }));
-followSp.addEventListener('change', () => vscode.postMessage({ command: 'followSp', on: followSp.checked }));
+address.addEventListener('keydown', e => {
+	if (e.key !== 'Enter') { return; }
+	vscode.setState({ address: address.value });
+	vscode.postMessage({ command: 'goto', text: address.value });
+});
+widths.forEach(b => b.addEventListener('click', () => vscode.postMessage({ command: 'setWidth', width: Number(b.dataset.width) })));
+labels.addEventListener('click', () => vscode.postMessage({ command: 'labels', on: !state?.list.labels }));
+followSp.addEventListener('click', () => vscode.postMessage({ command: 'followSp', on: !state?.followSp }));
 document.getElementById('layout').addEventListener('click', () => vscode.postMessage({ command: 'setLayout', layout: 'classic' }));
-wrap.addEventListener('wheel', e => {
-	if (!e.deltaY) { return; }
-	e.preventDefault();
-	vscode.postMessage({ command: 'scroll', rows: Math.sign(e.deltaY) });
-}, { passive: false });
 
-let rows = 0;
-/** Posts the number of rows that fit; measured again after each render, since the first has no row to measure. */
-function measureRows() {
-	const rowHeight = tbody.querySelector('tr.seg')?.offsetHeight || 20;
-	// leave room for the header and a few segment headings
-	const n = Math.max(1, Math.floor(wrap.clientHeight / rowHeight) - 4);
-	if (n !== rows) {
-		rows = n;
-		vscode.postMessage({ command: 'setRows', rows: n });
+/** First row or gap below the sticky header, and its distance from the top of the scroll area. */
+function topVisible() {
+	const top = wrap.scrollTop + thead.offsetHeight;
+	for (const tr of tbody.children) {
+		if (tr.dataset.lo !== undefined && tr.offsetTop + tr.offsetHeight > top) { return { addr: Number(tr.dataset.lo), offset: tr.offsetTop - wrap.scrollTop }; }
 	}
-}
-new ResizeObserver(measureRows).observe(wrap);
-
-/** Memory map, 0x0 at the bottom: each segment and marker jumps to its address. */
-function renderMap(s) {
-	const block = (name, cls, from, flex, markers = []) => {
-		const div = el('div', 'block ' + cls);
-		div.style.flexGrow = flex;
-		const jump = (target, label, title) => {
-			const b = el('button', '', label);
-			b.type = 'button';
-			b.title = title;
-			b.addEventListener('click', () => goto(target));
-			return b;
-		};
-		div.append(from === undefined ? el('span', 'name', name) : jump('0x' + hex(from), name, `${name} starts at 0x${hex(from)}`));
-		for (const [label, target, value] of markers) { div.append(jump(target, '\u2190 ' + label, `${label} = 0x${hex(value)}`)); }
-		if (from !== undefined) { div.append(el('span', 'axis', '0x' + hex(from))); }
-		return div;
-	};
-	map.replaceChildren(
-		block('reserved', 'free', undefined, 1),
-		block('Stack \u2193', 'stack', s.sp, 1.2, [['sp', 'sp', s.sp]]),
-		block('free', 'free', undefined, 2.5),
-		block('Heap \u2191', 'heap', s.heapBegin, 1, [['heap end', '0x' + hex(s.heapEnd), s.heapEnd]]),
-		block('Data', 'data', s.dataBegin, 1, [['gp', 'gp', s.gp]]),
-		block('Text', 'text', s.textBegin, 1, [['pc', '0x' + hex(s.pc), s.pc]]));
+	return undefined;
 }
 
-function renderTable(m) {
-	const isWords = m.mode === 'words';
-	const head = isWords ? ['Address', 'Label', 'Word', 'Bytes', 'Content', ''] : ['Address', 'Label', 'Bytes (+0 \u2026 +F)', 'Text', ''];
+/** The row or gap holding `addr`. */
+function rowAt(addr) {
+	for (const tr of tbody.children) {
+		if (tr.dataset.lo !== undefined && Number(tr.dataset.lo) <= addr && addr <= Number(tr.dataset.hi)) { return tr; }
+	}
+	return undefined;
+}
+
+/** Folded memory; a gap of fewer than SMALL_GAP bytes is a button that opens it. */
+function gapRow(from, to, segment, kind) {
+	const tr = el('tr', 'gap seg-' + segment);
+	tr.dataset.lo = from;
+	tr.dataset.hi = to;
+	const size = to - from + 1;
+	const text = `\u2026 ${kind ?? (segment === 'free' ? 'free' : 'zero')}: 0x${hex(from)} \u2013 0x${hex(to)} (${size.toLocaleString('en-US')} bytes)`;
+	const td = el('td', '', size < SMALL_GAP ? undefined : text);
+	td.colSpan = columns;
+	if (size < SMALL_GAP) {
+		const button = el('button', '', text + ' ');
+		button.type = 'button';
+		button.setAttribute('aria-expanded', 'false');
+		button.append(el('span', 'action', 'show'));
+		button.addEventListener('click', () => vscode.postMessage({ command: 'unfold', gapFrom: from, gapTo: to }));
+		td.append(button);
+	}
+	tr.append(td);
+	return tr;
+}
+
+let columns = 3;
+
+function render(list, expanded) {
+	const head = ['Address', ...(list.labels ? ['Label'] : []), 'Bytes', 'Content'];
 	const tr = el('tr');
 	head.forEach(h => tr.append(el('th', '', h)));
 	thead.replaceChildren(tr);
+	columns = head.length;
+	const full = td => { td.colSpan = head.length; return td; };
+	const shown = new Set();
 
 	const out = [];
 	let segment;
-	for (const r of m.rows) {
-		if (r.addr === undefined) {
-			const gap = el('tr', 'gap');
-			const kind = r.segment !== 'free' ? 'zero' : r.gapFrom >= RESERVED ? 'reserved' : 'free';
-			const td = el('td', '', `\u2026 ${kind}: 0x${hex(r.gapFrom)} to 0x${hex(r.gapTo)} \u2026`);
-			td.colSpan = head.length;
-			gap.append(td);
-			out.push(gap);
-			continue;
-		}
-		// the map calls free space from 0x80000000 up "reserved"
-		const title = r.segment === 'free' && r.addr >= RESERVED ? 'Reserved' : SEGMENT_TITLES[r.segment];
-		if (title !== segment) {
-			segment = title;
-			const h = el('tr', 'heading seg-' + r.segment);
-			const td = el('td', '', title);
-			td.colSpan = head.length;
-			h.append(td);
+	for (const r of list.rows) {
+		if (r.heading) {
+			segment = r.heading;
+			const h = el('tr', 'heading seg-' + segment);
+			h.append(full(el('td', '', SEGMENT_TITLES[segment])));
 			out.push(h);
-		}
-		const row = el('tr', 'seg seg-' + r.segment + (r.changed ? ' changed' : ''));
-		const zero = r.bytes.every(b => b === 0) ? ' zero' : '';
-		row.append(el('td', 'addr', '0x' + hex(r.addr)), el('td', 'label', r.labels.join(', ')));
-		const byteText = r.bytes.map(b => hex(b, 2)).join(' ');
-		if (isWords) {
-			const word = r.bytes[0] | r.bytes[1] << 8 | r.bytes[2] << 16 | r.bytes[3] << 24;
-			row.append(el('td', 'word' + zero, hex(word)), el('td', 'bytes' + zero, byteText),
-				r.segment === 'text' ? el('td', 'disasm', r.disasm ?? '') : el('td', 'content', wordContent(r.bytes)));
+		} else if (r.addr === undefined) {
+			out.push(gapRow(r.gapFrom, r.gapTo, r.segment, r.unscanned ? 'not scanned' : undefined));
 		} else {
-			row.append(el('td', 'bytes' + zero, byteText), el('td', 'content', asciiOf(r.bytes)));
+			// the first row of an opened gap carries the button that folds it again
+			const open = expanded.find(i => !shown.has(i) && r.addr <= i.to && r.addr + r.bytes.length - 1 >= i.from);
+			if (open) { shown.add(open); }
+			const row = el('tr', 'seg seg-' + r.segment + (r.changed ? ' changed' : ''));
+			row.dataset.lo = r.addr;
+			row.dataset.hi = r.addr + r.bytes.length - 1;
+			const addr = el('td', 'addr', '0x' + hex(r.addr));
+			if (r.sp) { addr.append(el('span', 'sp', 'sp')); }
+			row.append(addr);
+			if (list.labels) { row.append(el('td', 'label', r.labels.join(', '))); }
+			const zero = r.bytes.every(b => b === 0) ? ' zero' : '';
+			row.append(el('td', 'bytes' + zero, r.bytes.map(b => hex(b, 2)).join(' ')),
+				r.disasm !== undefined ? el('td', 'disasm', r.disasm) : el('td', 'content' + zero, content(r.bytes, r.segment)));
+			if (open) {
+				const hide = el('button', 'hide', 'hide');
+				hide.type = 'button';
+				hide.title = `Fold 0x${hex(open.from)} \u2013 0x${hex(open.to)} again`;
+				hide.setAttribute('aria-expanded', 'true');
+				hide.addEventListener('click', () => vscode.postMessage({ command: 'unfold', gapFrom: open.from, gapTo: open.to }));
+				row.lastChild.append(hide);
+			}
+			out.push(row);
 		}
-		const marks = el('td', 'marks');
-		r.regs.forEach(name => marks.append(el('span', 'pill', '\u2190 ' + name)));
-		row.append(marks);
-		out.push(row);
+	}
+	if (list.truncated) {
+		const note = el('tr', 'note');
+		note.append(full(el('td', '', 'List truncated at 20,000 rows \u2014 use the address field to jump.')));
+		out.push(note);
 	}
 	tbody.replaceChildren(...out);
 }
 
 window.addEventListener('message', e => {
 	if (e.data?.command !== 'loadState') { return; }
-	model = e.data.model;
-	words.setAttribute('aria-pressed', String(model.mode === 'words'));
-	bytesButton.setAttribute('aria-pressed', String(model.mode === 'bytes'));
-	order.textContent = model.order === 'desc' ? 'High \u2192 low' : 'Low \u2192 high';
-	order.title = 'Address order: click to show ' + (model.order === 'desc' ? 'low addresses first' : 'high addresses first');
-	followSp.checked = model.followSp;
-	error.textContent = model.error ?? '';
-	address.classList.toggle('invalid', !!model.error);
-	address.setAttribute('aria-invalid', String(!!model.error));
-	empty.hidden = model.rows.length > 0;
-	thead.parentElement.hidden = model.rows.length === 0;
-	map.hidden = model.rows.length === 0;
-	if (model.rows.length) { renderMap(model.segments); }
-	renderTable(model);
-	measureRows();
+	state = e.data;
+	const { list } = state;
+	widths.forEach(b => b.setAttribute('aria-pressed', String(Number(b.dataset.width) === list.width)));
+	labels.setAttribute('aria-pressed', String(list.labels));
+	followSp.setAttribute('aria-pressed', String(state.followSp));
+	error.textContent = state.error ?? '';
+	address.classList.toggle('invalid', !!state.error);
+	address.setAttribute('aria-invalid', String(!!state.error));
+	empty.hidden = list.rows.length > 0;
+	thead.parentElement.hidden = list.rows.length === 0;
+
+	const keep = topVisible();
+	render(list, state.expanded ?? []);
+	const target = state.scrollTo !== undefined ? rowAt(state.scrollTo) : undefined;
+	if (target) {
+		target.scrollIntoView({ block: 'center' });
+		target.classList.remove('flash');
+		void target.offsetWidth; // restart the animation
+		target.classList.add('flash');
+	} else if (keep) {
+		const tr = rowAt(keep.addr);
+		if (tr) { wrap.scrollTop = tr.offsetTop - keep.offset; }
+	}
 });

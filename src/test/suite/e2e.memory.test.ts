@@ -6,7 +6,7 @@ const pkg = require('../../../package.json');
 // Venus knows .asciiz, not .asciz
 const PROGRAM = '.data\nmsg: .asciiz "Hi!\\n"\n.text\nmain:\nla a0, msg\nli a0, 10\necall\n';
 
-/** Sends `message` to the open Memory view (bundled extension) and returns the model it posted last. */
+/** Sends `message` to the open Memory view (bundled extension) and returns the state it posted last. */
 const hook = (message?: any): Thenable<any> => vscode.commands.executeCommand('riscv-venus.memoryTestHook', message);
 
 suite('E2E: Memory view', () => {
@@ -22,55 +22,114 @@ suite('E2E: Memory view', () => {
     await resetSimulatorDefaults();
   });
 
-  test('goto a label shows its row, an unknown name posts an error', async function () {
+  const rows = (m: any) => m.list.rows.filter((r: any) => r.addr !== undefined);
+  const gaps = (m: any) => m.list.rows.filter((r: any) => r.gapFrom !== undefined);
+  /** The free gap between the heap and the stack. */
+  const freeGap = (m: any) => gaps(m).filter((g: any) => g.segment === 'free').sort((x: any, y: any) => y.gapTo - x.gapTo)[0];
+
+  async function step(s: TestSession) {
+    const seen = s.events.filter(e => e.event === 'stopped' && e.body.reason === 'step').length;
+    await s.session.customRequest('next', { threadId: 1 });
+    for (let i = 0; i < 600 && s.events.filter(e => e.event === 'stopped' && e.body.reason === 'step').length === seen; i++) {
+      await new Promise(r => setTimeout(r, 50));
+    }
+  }
+
+  test('the list: width, labels, goto and the address range', async function () {
     this.timeout(90000);
     s = await startSession(writeProgram(PROGRAM), { stopOnEntry: true });
     await s.waitFor('stopped');
     await vscode.commands.executeCommand('riscv-venus.openMemory');
 
-    const model = await hook({ command: 'goto', text: 'msg' });
-    const at = model.rows.findIndex((r: any) => r.labels?.includes('msg'));
-    assert.ok(at >= 0, 'msg row shown');
-    const msg = model.rows[at];
-    assert.strictEqual(msg.segment, 'data');
-    assert.strictEqual(msg.addr, 0x10000000);
+    const first = await hook();
+    assert.strictEqual(first.layout, 'new');
+    assert.strictEqual(first.list.width, 4);
+    assert.strictEqual(first.list.labels, false);
+    assert.strictEqual(first.followSp, false);
+    assert.ok(rows(first).every((r: any) => r.addr < 0x80000000 && r.labels.length === 0));
+    assert.ok(gaps(first).every((g: any) => g.gapTo < 0x80000000));
+    const msg = rows(first).find((r: any) => r.addr === 0x10000000);
     assert.deepStrictEqual(msg.bytes, [0x48, 0x69, 0x21, 0x0a]);
-    assert.strictEqual(model.error, undefined);
+    assert.strictEqual(rows(first).filter((r: any) => r.sp).length, 1, 'one sp row');
 
+    const one = await hook({ command: 'setWidth', width: 1 });
+    assert.strictEqual(one.list.width, 1);
+    assert.ok(rows(one).every((r: any) => r.bytes.length === 1));
+    const three = await hook({ command: 'setWidth', width: 3 });
+    assert.strictEqual(three.list.width, 1, 'width 3 is rejected');
+    assert.deepStrictEqual(three.list, one.list);
+    await hook({ command: 'setWidth', width: 4 });
+
+    const labels = await hook({ command: 'labels', on: true });
+    assert.strictEqual(labels.list.labels, true);
+    assert.ok(rows(labels).find((r: any) => r.addr === 0x10000000).labels.includes('msg'));
+
+    const go = await hook({ command: 'goto', text: 'msg' });
+    assert.strictEqual(go.scrollTo, 0x10000000);
+    assert.strictEqual(go.error, undefined);
     const bad = await hook({ command: 'goto', text: 'spp' });
     assert.match(bad.error, /spp/);
-    assert.deepStrictEqual(bad.rows, model.rows, 'an error does not jump');
+    assert.strictEqual(bad.scrollTo, undefined, 'an error does not jump');
+    const high = await hook({ command: 'goto', text: '0x90000000' });
+    assert.match(high.error, /0x80000000/);
+    assert.strictEqual(high.scrollTo, undefined);
 
-    const down = await hook({ command: 'scroll', rows: 1 });
-    assert.notDeepStrictEqual(down.rows[0], model.rows[0], 'scrolling moves the view');
-    assert.deepStrictEqual((await hook({ command: 'scroll', rows: -1 })).rows[0], model.rows[0]);
-
-    const sp = await hook({ command: 'goto', text: 'sp' });
-    assert.ok(sp.rows.findIndex((r: any) => r.regs?.includes('sp')) > 0, 'rows above sp are shown');
-
-    const bytes = await hook({ command: 'setMode', mode: 'bytes' });
-    assert.ok(bytes.rows.some((r: any) => r.bytes?.length === 16));
-
-    await hook({ command: 'setMode', mode: 'words' });
-    await hook({ command: 'goto', text: 'msg' });
-    const asc = await hook({ command: 'setOrder', order: 'asc' });
-    assert.ok(asc.rows.some((r: any) => r.labels?.includes('msg')), 'the order switch keeps the jump target in view');
+    const far = await hook({ command: 'goto', text: '0x40000000' });
+    assert.strictEqual(far.scrollTo, 0x40000000);
+    assert.ok(rows(far).some((r: any) => r.addr === 0x40000000), 'the target row is unfolded');
+    assert.strictEqual(far.list.rows.length, labels.list.rows.length + 50 + 1, '50 rows around the target, the gap split in two');
   });
 
-  test('a new session refreshes the open view at stop on entry', async function () {
+  test('only gaps under 100 bytes open, whole, and fold again; follow sp scrolls to sp at every stop', async function () {
+    this.timeout(90000);
+    // five zero words between a and b: a 20 byte zero gap in .data
+    s = await startSession(writeProgram('.data\na: .word 1\n.word 0, 0, 0, 0, 0\nb: .word 2\n.text\nmain:\nli a0, 10\necall\n'), { stopOnEntry: true });
+    await s.waitFor('stopped');
+    await vscode.commands.executeCommand('riscv-venus.openMemory');
+
+    const base = await hook();
+    const big = freeGap(base);
+    const same = await hook({ command: 'unfold', gapFrom: big.gapFrom, gapTo: big.gapTo });
+    assert.strictEqual(same.list.rows.length, base.list.rows.length, 'a large gap does not open');
+    assert.deepStrictEqual(same.expanded, []);
+
+    const small = gaps(base).find((g: any) => g.gapFrom === 0x10000004);
+    assert.deepStrictEqual(small, { gapFrom: 0x10000004, gapTo: 0x10000017, segment: 'data' });
+    const open = await hook({ command: 'unfold', gapFrom: small.gapFrom, gapTo: small.gapTo });
+    assert.strictEqual(open.list.rows.length, base.list.rows.length + 4, 'the gap row becomes its 5 rows');
+    assert.deepStrictEqual(rows(open).map((r: any) => r.addr).filter((a: number) => a > 0x10000000 && a < 0x10000018),
+      [0x10000014, 0x10000010, 0x1000000c, 0x10000008, 0x10000004]);
+    assert.deepStrictEqual(open.expanded, [{ from: 0x10000004, to: 0x10000017 }]);
+    const closed = await hook({ command: 'unfold', gapFrom: small.gapFrom, gapTo: small.gapTo });
+    assert.deepStrictEqual(closed.list.rows, base.list.rows, 'the second click folds it again');
+    assert.deepStrictEqual(closed.expanded, []);
+
+    const follow = await hook({ command: 'followSp', on: true });
+    assert.strictEqual(follow.followSp, true);
+    const sp = base.list.segments.sp;
+    assert.strictEqual(follow.scrollTo, sp);
+    await step(s);
+    assert.strictEqual((await hook()).scrollTo, sp, 'a stop scrolls to sp');
+  });
+
+  test('a new session refreshes the open view at stop on entry and folds the gaps again', async function () {
     this.timeout(120000);
     s = await startSession(writeProgram(PROGRAM), { stopOnEntry: true });
     await s.waitFor('stopped');
     await vscode.commands.executeCommand('riscv-venus.openMemory');
-    const first = await hook({ command: 'goto', text: 'msg' });
-    assert.ok(first.rows.some((r: any) => r.labels?.includes('msg')));
+    await hook({ command: 'labels', on: true });
+    const first = await hook({ command: 'goto', text: '0x40000000' });
+    assert.ok(rows(first).some((r: any) => r.labels.includes('msg')));
+    assert.ok(rows(first).some((r: any) => r.segment === 'free'));
     await s.stop();
     s = await startSession(writeProgram('.data\nother: .word 7\n.text\nstart:\nli a0, 10\necall\n'), { stopOnEntry: true });
     await s.waitFor('stopped');
-    const rows = (await hook()).rows;
-    const labels = rows.flatMap((r: any) => r.labels ?? []);
+    const next = await hook();
+    const labels = rows(next).flatMap((r: any) => r.labels);
     assert.ok(!labels.includes('msg'), 'no label of the previous program: ' + labels.join());
     assert.ok(labels.includes('other') || labels.includes('start'), 'labels of the new program: ' + labels.join());
+    assert.ok(!rows(next).some((r: any) => r.segment === 'free'), 'unfolded intervals are cleared');
+    assert.ok(!rows(next).some((r: any) => r.addr === 0x40000000), 'the goto interval is cleared');
   });
 
   test('the setting opens the classic view; the switch keeps the address and never writes the setting', async function () {
@@ -90,7 +149,8 @@ suite('E2E: Memory view', () => {
 
     const model = await hook({ command: 'setLayout', layout: 'new' });
     assert.strictEqual(model.layout, 'new');
-    assert.ok(model.rows.findIndex((r: any) => r.addr === 0x10000000) > 0, 'address kept in the new view');
+    assert.strictEqual(model.scrollTo, 0x10000000, 'address kept in the new view');
+    assert.ok(rows(model).some((r: any) => r.addr === 0x10000000));
 
     const back = await hook({ command: 'setLayout', layout: 'classic' });
     assert.strictEqual(back.layout, 'classic');

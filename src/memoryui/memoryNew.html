@@ -7,27 +7,24 @@
 	<link href="${styleSrc}" rel="stylesheet" type="text/css">
 </head>
 <body>
-	<nav id="map" aria-label="Memory map, 0x00000000 at the bottom"></nav>
-	<main>
-		<div class="controls">
-			<input id="address" type="text" spellcheck="false" aria-label="Address" aria-describedby="error"
-				placeholder="0x10000000, sp, msg+4" title="Hex, decimal, register or label, optionally + or - a number. Enter jumps.">
-			<div class="toggle" role="group" aria-label="Display">
-				<button id="words" type="button">Words</button><button id="bytes" type="button">Bytes</button>
-			</div>
-			<button id="order" type="button"></button>
-			<label><input id="followSp" type="checkbox"> Follow sp</label>
-			<button id="layout" type="button">Classic view</button>
+	<div class="controls">
+		<input id="address" type="text" spellcheck="false" aria-label="Address" aria-describedby="error"
+			placeholder="0x10000000, sp, msg+4" title="Hex, decimal, register or label, optionally + or - a number. Enter jumps.">
+		<div class="segmented" role="group" aria-label="Row width">
+			<button type="button" data-width="1" title="1 byte per row">Byte</button><button type="button" data-width="2" title="2 bytes per row">Halfword</button><button type="button" data-width="4" title="4 bytes per row">Word</button>
 		</div>
-		<div id="error" class="error" aria-live="polite"></div>
-		<div id="table-wrap">
-			<table>
-				<thead></thead>
-				<tbody></tbody>
-			</table>
-			<p id="empty" hidden>No program loaded. Start a debug session to see the memory.</p>
-		</div>
-	</main>
+		<button id="labels" class="toggle" type="button" aria-pressed="false" title="Show the Label column">Labels</button>
+		<button id="followSp" class="toggle" type="button" aria-pressed="false" title="Scroll to sp at every stop">Follow sp</button>
+		<button id="layout" type="button">Classic view</button>
+	</div>
+	<div id="error" class="error" aria-live="polite"></div>
+	<div id="table-wrap">
+		<table>
+			<thead></thead>
+			<tbody></tbody>
+		</table>
+		<p id="empty" hidden>No program loaded. Start a debug session to see the memory.</p>
+	</div>
 	<script src="${scriptSrc}"></script>
 </body>
 </html>

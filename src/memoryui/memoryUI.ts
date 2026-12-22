@@ -1,11 +1,9 @@
 import * as vscode from 'vscode';
 import { VenusWebviewPanel } from '../webview/venusWebviewPanel';
-import { buildMemoryModel, parseAddress, simulatorSource, MemoryModel, MemorySource, MemoryView } from './memoryModel';
-
-const MAX_ROWS = 200;
+import { buildMemoryList, parseAddress, simulatorSource, unfoldAround, LIST_END, MemoryList, MemoryListOptions, MemorySource } from './memoryModel';
 
 /**
- * Manages the Memory view: the extension builds the model (memoryModel.ts), the webview only formats it.
+ * Manages the Memory view: the extension builds the list (memoryModel.ts), the webview only formats and scrolls it.
  */
 export class MemoryUI extends VenusWebviewPanel {
 	/**
@@ -16,23 +14,26 @@ export class MemoryUI extends VenusWebviewPanel {
 	public static readonly viewType = 'venusUI';
 	private static _extensionUri: vscode.Uri;
 
-	/** Top of the stack in descending order, so the first view shows stack, data and text. */
-	private view: MemoryView = { anchor: 0x7FFFFFFC, rows: 30, order: 'desc', mode: 'words', followSp: false };
+	/** `unfolded`: 50 rows around each goto target inside a gap. */
+	private opts: MemoryListOptions = { width: 4, labels: false, unfolded: [] };
+	/** Small gaps the user opened, whole. */
+	private expanded: Interval[] = [];
+	private followSp = false;
 	/** Word values at the previous stop, and the ones read since the current stop (for `changed`). */
 	private prevStop = new Map<number, number>();
 	private seen = new Map<number, number>();
-	/** Bring `sp` into view at the next build (set by a stop or by switching follow on). */
+	/** Scroll `sp` to the centre at the next build (set by a stop or by switching follow on). */
 	private followPending = false;
-	/** Wheel rows not applied yet (scrolling is throttled through `schedule()`). */
-	private pendingScroll = 0;
+	/** Row to scroll to at the next build, sent once. */
+	private scrollTo: number | undefined;
 	/** Parse error of the last `goto`, sent once. */
 	private error: string | undefined;
-	private lastModel: MemoryModel | undefined;
+	private lastState: any;
 	/** Template of the open panel; the setting picks it when the panel opens, the button in the view switches it. */
 	private layout: 'new' | 'classic' = 'new';
 	private classic = new ClassicState();
 	private lastClassic: any;
-	/** Address the user went to (goto or classic view): stays in the middle on resize and across switches; scrolling or following sp drops it. */
+	/** Last address jumped to (goto, follow sp or the classic view): kept across layout switches. */
 	private keep: number | undefined;
 
 	public static getInstance(): MemoryUI {
@@ -80,25 +81,30 @@ export class MemoryUI extends VenusWebviewPanel {
 			this.prevStop = this.seen;
 			this.seen = new Map();
 		}
-		this.followPending = !!this.view.followSp;
+		this.followPending = this.followSp;
 		if (this.panel?.visible) { this.postState(); }
 	}
 
-	/** A new session starts: nothing counts as changed against the old one. */
+	/** A new session starts: nothing counts as changed against the old one, unfolded gaps fold again. */
 	public resetMemory() {
 		this.prevStop = new Map();
 		this.seen = new Map();
+		this.opts.unfolded = [];
+		this.expanded = [];
 		this.keep = undefined;
+		// the old scroll position means nothing in the new program
+		this.followPending = true;
 		// a stop on entry posts no update: show the new program now (called after it is assembled); also when hidden,
 		// since the panel may not count as visible while the debugger opens the source
 		if (this.panel) { this.schedule(); }
 	}
 
-	/** Test hook (e2e tests reach the bundled view only through a command): handles `message`, returns the last model. */
+	/** Test hook (e2e tests reach the bundled view only through a command): handles `message`, returns the last state posted. */
 	public testMessage(message?: any): any {
 		if (message) { this.onMessage(message); }
 		this.flush();
-		return { layout: this.layout, ...(this.layout === 'classic' ? this.lastClassic : this.lastModel) };
+		if (!this.lastState && this.layout === 'new') { this.postState(); }
+		return { layout: this.layout, ...(this.layout === 'classic' ? this.lastClassic : this.lastState) };
 	}
 
 	protected postState() {
@@ -107,9 +113,16 @@ export class MemoryUI extends VenusWebviewPanel {
 			this.post(this.lastClassic);
 			return;
 		}
-		const model = this.build();
-		this.lastModel = model;
-		this.post({ command: 'loadState', model });
+		const src = this.source();
+		const list: MemoryList = src
+			? buildMemoryList(src, this.listOptions(), this.prevStop, this.seen)
+			: { segments: { textBegin: 0, textEnd: 0, dataBegin: 0, dataEnd: 0, heapBegin: 0, heapEnd: 0, stackBegin: 0, sp: 0 }, rows: [], width: this.opts.width, labels: this.opts.labels };
+		// an explicit jump wins over following sp
+		if (src && this.followPending && this.scrollTo === undefined && list.segments.sp < LIST_END) { this.keep = this.scrollTo = this.rowOf(list.segments.sp); }
+		this.followPending = false;
+		this.lastState = { command: 'loadState', list, expanded: [...this.expanded], followSp: this.followSp, scrollTo: this.scrollTo, error: this.error };
+		this.scrollTo = this.error = undefined;
+		this.post(this.lastState);
 	}
 
 	protected onMessage(m: any) {
@@ -119,34 +132,30 @@ export class MemoryUI extends VenusWebviewPanel {
 				const r = src ? parseAddress(String(m.text ?? ''), src.regs, src.labels) : { error: 'No program loaded.' };
 				if ('error' in r) {
 					this.error = r.error;
+				} else if (r.addr >= LIST_END) {
+					this.error = 'Addresses from 0x80000000 up are not shown.';
 				} else {
-					this.keep = r.addr;
-					this.view.anchor = this.centred(src!, r.addr);
+					this.jump(src!, r.addr);
 				}
 				break;
 			}
-			case 'scroll':
-				this.keep = undefined;
-				this.pendingScroll += Math.trunc(Number(m.rows)) || 0;
-				this.schedule();
-				return;
-			case 'setMode':
-			case 'setOrder': {
-				const src = this.source();
-				const mid = this.middle(src);
-				if (m.mode === 'words' || m.mode === 'bytes') { this.view.mode = m.mode; }
-				if (m.order === 'desc' || m.order === 'asc') { this.view.order = m.order; }
-				if (src) { this.view.anchor = this.centred(src, mid); }
+			case 'setWidth': {
+				const width = Number(m.width);
+				if (width === 1 || width === 2 || width === 4) { this.opts.width = width; }
 				break;
 			}
-			case 'followSp':
-				this.view.followSp = this.followPending = !!m.on;
+			case 'labels':
+				this.opts.labels = !!m.on;
 				break;
-			case 'setRows': {
-				const n = Math.trunc(Number(m.rows));
-				if (n >= 1) { this.view.rows = Math.min(n, MAX_ROWS); }
-				const src = this.keep === undefined ? undefined : this.source();
-				if (src) { this.view.anchor = this.centred(src, this.keep!); }
+			case 'followSp':
+				this.followSp = this.followPending = !!m.on;
+				break;
+			case 'unfold': {
+				// opens a gap of fewer than SMALL_GAP bytes whole, or closes it again
+				const from = Number(m.gapFrom), to = Number(m.gapTo);
+				if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || from > to || to - from + 1 >= SMALL_GAP) { return; }
+				const open = this.expanded.findIndex(i => i.from === from && i.to === to);
+				if (open >= 0) { this.expanded.splice(open, 1); } else { this.expanded.push({ from, to }); }
 				break;
 			}
 			case 'setLayout':
@@ -180,6 +189,19 @@ export class MemoryUI extends VenusWebviewPanel {
 		this.postState();
 	}
 
+	private rowOf(addr: number) { return addr - (addr % this.opts.width); }
+
+	private listOptions(): MemoryListOptions { return { ...this.opts, unfolded: [...this.opts.unfolded, ...this.expanded] }; }
+
+	/** Scrolls to `addr` at the next build; a target inside a folded gap unfolds 50 rows around it first. */
+	private jump(src: MemorySource, addr: number) {
+		const row = this.rowOf(addr);
+		if (!buildMemoryList(src, this.listOptions(), this.prevStop).rows.some(r => 'addr' in r && r.addr === row)) {
+			this.opts.unfolded.push(unfoldAround(addr, this.opts.width));
+		}
+		this.keep = this.scrollTo = row;
+	}
+
 	private source(): MemorySource | undefined {
 		try {
 			const src = simulatorSource();
@@ -191,69 +213,23 @@ export class MemoryUI extends VenusWebviewPanel {
 		}
 	}
 
-	private build(): MemoryModel {
-		const src = this.source();
-		let model: MemoryModel;
-		if (!src) {
-			const segments = { textBegin: 0, textEnd: 0, dataBegin: 0, dataEnd: 0, heapBegin: 0, heapEnd: 0, stackBegin: 0, sp: 0, gp: 0, pc: 0 };
-			model = { segments, rows: [], order: this.view.order, mode: this.view.mode, followSp: !!this.view.followSp };
-		} else {
-			if (this.pendingScroll) { this.view.anchor = this.moved(src, this.view.anchor, this.pendingScroll); }
-			model = buildMemoryModel(src, this.view, this.prevStop);
-			if (this.followPending && !model.rows.some(r => 'addr' in r && r.regs.includes('sp'))) {
-				this.keep = undefined;
-				this.view.anchor = this.centred(src, model.segments.sp);
-				model = buildMemoryModel(src, this.view, this.prevStop);
-			}
-			for (const r of model.rows) {
-				if (!('addr' in r)) { continue; }
-				const b = r.bytes;
-				for (let i = 0; i < b.length; i += 4) {
-					this.seen.set(r.addr + i, (b[i] | b[i + 1] << 8 | b[i + 2] << 16 | b[i + 3] << 24) >>> 0);
-				}
-			}
-		}
-		this.followPending = false;
-		this.pendingScroll = 0;
-		if (this.error) { model.error = this.error; this.error = undefined; }
-		return model;
-	}
-
-	/** Switches the open panel's template; the address in the middle of the view stays. Never writes the setting. */
+	/** Switches the open panel's template; the last jump target stays in view. Never writes the setting. */
 	private switchLayout(layout: 'new' | 'classic') {
 		const src = this.source();
 		if (layout === 'classic') {
-			this.classic.address = this.middle(src);
+			this.classic.address = this.keep ?? src?.regs.sp ?? 0;
 		} else {
-			this.keep = this.classic.address >>> 0;
-			this.view.anchor = src ? this.centred(src, this.keep) : this.keep;
+			const addr = this.keep = this.classic.address >>> 0;
+			if (src && addr < LIST_END) { this.jump(src, addr); }
 		}
 		this.layout = layout;
 		this.setTemplate(TEMPLATES[layout]);
 	}
-
-	/** Address in the middle of the view: the last jump target, else the middle row. */
-	private middle(src: MemorySource | undefined): number {
-		return this.keep ?? (src ? this.moved(src, this.view.anchor, Math.floor(this.view.rows / 2)) : this.view.anchor);
-	}
-
-	/** First row that shows `addr` in the middle of the view. */
-	private centred(src: MemorySource, addr: number): number {
-		return this.moved(src, addr, -Math.floor(this.view.rows / 2));
-	}
-
-	/** First row `n` display rows below `from` (above if negative); a gap counts as one row. */
-	private moved(src: MemorySource, from: number, n: number): number {
-		if (!n) { return from; }
-		const desc = this.view.order === 'desc';
-		const size = this.view.mode === 'bytes' ? 16 : 4;
-		// walk from `from` towards the target: down the display follows the display order
-		const walk = buildMemoryModel(src, { ...this.view, anchor: from, rows: Math.abs(n) + 1, order: desc === n > 0 ? 'desc' : 'asc' });
-		const r = walk.rows[Math.min(Math.abs(n), walk.rows.length - 1)];
-		if (!r) { return from; }
-		return 'addr' in r ? r.addr : desc ? r.gapTo + 1 - size : r.gapFrom;
-	}
 }
+
+type Interval = { from: number; to: number };
+/** Gaps smaller than this many bytes can be opened. */
+const SMALL_GAP = 100;
 
 const TEMPLATES = { new: 'memoryNew', classic: 'memoryClassic' };
 
