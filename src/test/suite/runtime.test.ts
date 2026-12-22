@@ -8,6 +8,7 @@ import type { VenusRuntime, VenusSettings as VenusSettingsType } from '../../ven
 let simulator: typeof import('../../runtime/riscvSimulator');
 let venusSettingsCtor: typeof import('../../venusRuntime').VenusSettings;
 let instructionsPerSlice: typeof import('../../venusRuntime').instructionsPerSlice;
+let sliceShouldStop: typeof import('../../venusRuntime').sliceShouldStop;
 let venusRuntimeCtor: typeof import('../../venusRuntime').VenusRuntime;
 
 // The Venus driver schedules an init timer (5 ms) when first loaded and that timer throws a
@@ -21,7 +22,7 @@ async function loadVenus() {
   process.on('uncaughtException', swallow);
   try {
     simulator = require('../../runtime/riscvSimulator');
-    ({ VenusSettings: venusSettingsCtor, VenusRuntime: venusRuntimeCtor, instructionsPerSlice } = require('../../venusRuntime'));
+    ({ VenusSettings: venusSettingsCtor, VenusRuntime: venusRuntimeCtor, instructionsPerSlice, sliceShouldStop } = require('../../venusRuntime'));
     // wait for the init-timer error (up to ~1 s); this Pi can be slow
     for (let i = 0; i < 40 && seen.length === 0; i++) { await new Promise(r => setTimeout(r, 25)); }
   } finally {
@@ -155,6 +156,14 @@ suite('VenusRuntime run loop', () => {
     assert.strictEqual(instructionsPerSlice(10000), 100);
     assert.strictEqual(instructionsPerSlice(50), 1);
     assert.strictEqual(instructionsPerSlice(250000), 2500);
+  });
+
+  test('limited mode is not cut by the time budget', () => {
+    assert.strictEqual(sliceShouldStop(50, 30, 10000), false);
+    assert.strictEqual(sliceShouldStop(100, 1, 10000), true);
+    assert.strictEqual(sliceShouldStop(64, 9, 0), true);
+    assert.strictEqual(sliceShouldStop(64, 2, 0), false);
+    assert.strictEqual(sliceShouldStop(65, 100, 0), false);
   });
 
   test('unlimited run reaches end', async function () {

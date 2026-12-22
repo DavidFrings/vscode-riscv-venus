@@ -36,6 +36,14 @@ export function instructionsPerSlice(limit: number): number {
 	return limit <= 0 ? Infinity : Math.max(1, Math.round(limit / 100));
 }
 
+/** Whether a run slice ends: limited mode counts instructions only, unlimited mode uses the time budget. */
+export function sliceShouldStop(executed: number, elapsedMs: number, limit: number): boolean {
+	if (limit > 0) {
+		return executed >= instructionsPerSlice(limit);
+	}
+	return executed % CLOCK_CHECK_INTERVAL === 0 && elapsedMs >= SLICE_BUDGET_MS;
+}
+
 export class VenusSettings {
 	alignedAddress: boolean | undefined;
     mutableText: boolean | undefined;
@@ -484,9 +492,9 @@ private _maxInstructionsPerSecond = 0;
 	private runStart(escapeCondition: EscapeCondidtion, wantedStackDepth?: number) {
         try {
             var cycles = 0;
-            const maxCycles = instructionsPerSlice(this._maxInstructionsPerSecond);
+            const limit = this._maxInstructionsPerSecond;
             const sliceStart = performance.now();
-            while (cycles < maxCycles) {
+            while (true) {
                 switch (escapeCondition) {
 					case EscapeCondidtion.continue:
 						if (simulator.driver.sim.isDone() || (simulator.driver.sim.atBreakpoint() && this._stopAtBreakpoint)) {
@@ -514,7 +522,8 @@ private _maxInstructionsPerSecond = 0;
                 simulator.driver.handleNotExitOver();
                 this.runStep();
                 cycles++;
-                if (cycles % CLOCK_CHECK_INTERVAL === 0 && performance.now() - sliceStart >= SLICE_BUDGET_MS) {
+                // Unlimited mode reads the clock only every CLOCK_CHECK_INTERVAL steps; limited mode ignores it.
+                if (limit > 0 ? sliceShouldStop(cycles, 0, limit) : cycles % CLOCK_CHECK_INTERVAL === 0 && sliceShouldStop(cycles, performance.now() - sliceStart, limit)) {
                     break;
                 }
             }
