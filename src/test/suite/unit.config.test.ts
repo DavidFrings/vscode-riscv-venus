@@ -2,32 +2,13 @@ import * as assert from 'assert';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { toPosixPath } from '../../venusHelpers';
-import { resetSimulatorDefaults, startSession, TestSession, writeProgram } from './helpers/session';
+import { integerVariables, register, resetSimulatorDefaults, startSession, TestSession, writeProgram } from './helpers/session';
 
 const pkg = require('../../../package.json');
 const THREAD_ID = 1;
 const SETTLE_TIMEOUT_MS = 45000;
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
-
-/** Value of a register in the 'Integer' scope; the variable names look like 'x10 (a0)  '. */
-async function regValue(s: TestSession, abi: string): Promise<string> {
-  const st = await s.session.customRequest('stackTrace', { threadId: THREAD_ID });
-  const { scopes } = await s.session.customRequest('scopes', { frameId: st.stackFrames[0].id });
-  const integer = scopes.find((x: any) => x.name === 'Integer');
-  const { variables } = await s.session.customRequest('variables', { variablesReference: integer.variablesReference });
-  const v = variables.find((x: any) => x.name.includes(`(${abi})`));
-  assert.ok(v, 'register not found: ' + abi);
-  return v.value;
-}
-
-async function integerVariableCount(s: TestSession): Promise<number> {
-  const st = await s.session.customRequest('stackTrace', { threadId: THREAD_ID });
-  const { scopes } = await s.session.customRequest('scopes', { frameId: st.stackFrames[0].id });
-  const integer = scopes.find((x: any) => x.name === 'Integer');
-  const { variables } = await s.session.customRequest('variables', { variablesReference: integer.variablesReference });
-  return variables.length;
-}
 
 /** Executes the first instruction of a session that stopped on entry. */
 async function stepOnce(s: TestSession) {
@@ -97,7 +78,7 @@ suite('Unit: settings reach the simulator', () => {
       const s = await run('variableFormat', format, program, { stopOnEntry: true });
       await s.waitFor('stopped', b => b.reason === 'entry');
       await stepOnce(s);
-      shown[format] = await regValue(s, 'a0');
+      shown[format] = await register(s, 'a0');
       await s.stop();
       current = undefined;
     }
@@ -115,7 +96,7 @@ suite('Unit: settings reach the simulator', () => {
     for (const value of [true, false]) {
       const s = await run('setRegesOnInit', value, 'li a0, 1\necall\n', { stopOnEntry: true });
       await s.waitFor('stopped', b => b.reason === 'entry');
-      sp.push(await regValue(s, 'sp'));
+      sp.push(await register(s, 'sp'));
       await s.stop();
       current = undefined;
     }
@@ -129,7 +110,7 @@ suite('Unit: settings reach the simulator', () => {
       const s = await run('onlyShowUsedRegs', value, 'li a0, 1\nli a1, 3\necall\n', { stopOnEntry: true });
       await s.waitFor('stopped', b => b.reason === 'entry');
       await stepOnce(s);
-      counts.push(await integerVariableCount(s));
+      counts.push((await integerVariables(s)).length);
       await s.stop();
       current = undefined;
     }

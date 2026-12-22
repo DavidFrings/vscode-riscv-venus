@@ -152,6 +152,16 @@ export async function register(s: TestSession, name: string): Promise<string> {
   throw new Error('register not found: ' + name);
 }
 
+/** Variables of the 'Integer' scope of the top frame (the registers x0..x31 that are currently shown). */
+export async function integerVariables(s: TestSession): Promise<{ name: string, value: string }[]> {
+  const top = (await frames(s))[0];
+  const { scopes } = await s.session.customRequest('scopes', { frameId: top.id });
+  const integer = scopes.find((x: any) => x.name === 'Integer');
+  if (!integer) { throw new Error('Integer scope not found; saw: ' + scopes.map((x: any) => x.name).join(', ')); }
+  const { variables } = await s.session.customRequest('variables', { variablesReference: integer.variablesReference });
+  return variables;
+}
+
 /**
  * Clears every `riscv-venus.*` override so the next launch re-applies the package.json defaults.
  * The adapter runs from the webpack bundle (dist/extension.js), a different module instance than the one tests
