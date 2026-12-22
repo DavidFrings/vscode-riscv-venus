@@ -202,9 +202,10 @@ const UNFOLD_ROWS = 50;
 
 /**
  * The whole list from below 0x80000000 down to 0x0. A heading starts each segment. Four or more empty rows (free
- * space, or zero in data, heap and stack, not sp, no shown label) fold into one gap unless inside `opts.unfolded`.
+ * space, or zero in data, heap and stack, not sp, no shown label, not changed) fold into one gap unless inside `opts.unfolded`.
  * Free space and the unscanned rest of a segment are never read, only the unfolded rows in them.
- * `prev` holds the word values of the last stop; `seen` receives every word of a listed row.
+ * `prev` holds the listed words of the last stop; once there was a stop, a word missing from it was folded, so it was 0.
+ * `seen` receives every word of a listed row.
  */
 export function buildMemoryList(src: MemorySource, opts: MemoryListOptions, prev?: Map<number, number>, seen?: Map<number, number>): MemoryList {
 	const w = opts.width;
@@ -246,12 +247,12 @@ export function buildMemoryList(src: MemorySource, opts: MemoryListOptions, prev
 		const word = wordAt(a - (a % 4));
 		return Array.from({ length: w }, (_, i) => (word >>> (8 * ((a % 4) + i))) & 0xff);
 	};
+	const changedAt = (a: number) => !!prev?.size && wordAt(a - (a % 4)) !== (prev.get(a - (a % 4)) ?? 0) >>> 0;
 	const row = (a: number, segment: Segment): ListRow => {
 		const at = a - (a % 4);
 		const word = wordAt(at);
 		seen?.set(at, word);
-		const p = prev?.get(at);
-		const r: ListRow = { addr: a, bytes: bytesAt(a), segment, labels: labelsAt.get(a) ?? [], sp: sp >= a && sp < a + w, changed: p !== undefined && (p >>> 0) !== word };
+		const r: ListRow = { addr: a, bytes: bytesAt(a), segment, labels: labelsAt.get(a) ?? [], sp: sp >= a && sp < a + w, changed: changedAt(a) };
 		if (segment === 'text' && w === 4) { r.disasm = src.disasm(a); }
 		return r;
 	};
@@ -268,7 +269,11 @@ export function buildMemoryList(src: MemorySource, opts: MemoryListOptions, prev
 	const rows: MemoryList['rows'] = [];
 	let truncated = false;
 	walk: for (const { lo, hi, segment } of pieces) {
-		if (segment !== 'free') { rows.push({ heading: segment }); }
+		if (segment !== 'free') {
+			// a heading needs room for at least one item after it
+			if (rows.length >= MAX_ITEMS - 1) { truncated = true; break; }
+			rows.push({ heading: segment });
+		}
 		let a = hi - w;
 		while (a >= lo) {
 			if (rows.length >= MAX_ITEMS) { truncated = true; break walk; }
@@ -287,7 +292,7 @@ export function buildMemoryList(src: MemorySource, opts: MemoryListOptions, prev
 			}
 			let b = a;
 			let run = 0;
-			while (segment !== 'text' && b >= lo && run < MAX_RUN && scanned(b) && !shown(b) && bytesAt(b).every(x => x === 0)) {
+			while (segment !== 'text' && b >= lo && run < MAX_RUN && scanned(b) && !shown(b) && !changedAt(b) && bytesAt(b).every(x => x === 0)) {
 				b -= w;
 				run++;
 			}

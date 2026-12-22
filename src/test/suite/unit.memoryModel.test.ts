@@ -322,7 +322,7 @@ suite('Memory list', () => {
     assert.ok(m.rows.length <= 20000);
   });
 
-  test('changed compares the containing word with the last stop and seen records every word read', () => {
+  test('changed compares the containing word with the last stop, seen records the listed words', () => {
     const src = fakeSource({ 0x10000000: 1, 0x10000004: 0x0201 });
     const prev = new Map([[0x10000000, 1], [0x10000004, 3]]);
     const seen = new Map<number, number>();
@@ -331,6 +331,34 @@ suite('Memory list', () => {
     assert.deepStrictEqual([0x10000000, 0x10000004, 0x10000005].map(a => at(a).changed), [false, true, true]);
     assert.strictEqual(seen.get(0x10000004), 0x0201);
     assert.strictEqual(seen.get(0x10000000), 1);
+  });
+
+  test('a store into a folded zero run is listed as changed at the next stop', () => {
+    const seen = new Map<number, number>();
+    const first = buildMemoryList(fakeSource({ 0x10000000: 7 }), opts, undefined, seen);
+    assert.ok(!rowsOf(first).some(r => r.addr === 0x10000008), 'arr+4 folded at the first stop');
+    const rows = rowsOf(buildMemoryList(fakeSource({ 0x10000000: 7, 0x10000008: 7 }), opts, seen));
+    assert.deepStrictEqual(rows.filter(r => r.segment === 'data').map(r => [r.addr, r.changed]), [[0x10000008, true], [0x10000004, false], [0x10000000, false]]);
+  });
+
+  test('a word cleared to zero stays listed as changed instead of folding', () => {
+    const seen = new Map<number, number>();
+    buildMemoryList(fakeSource({ 0x10000000: 7, 0x10000010: 5 }), opts, undefined, seen);
+    assert.strictEqual(seen.get(0x10000010), 5);
+    const m = buildMemoryList(fakeSource({ 0x10000000: 7 }), opts, seen);
+    const cleared = rowsOf(m).find(r => r.addr === 0x10000010);
+    assert.ok(cleared && cleared.changed && cleared.bytes.every(b => b === 0));
+    assertDescending(m);
+  });
+
+  test('no heading is left without an item at the 20,000 cap', () => {
+    // stack heading + 4 rows, free gap, data heading + 19,991 rows, free gap: the text heading would be item 20,000
+    const dataEnd = 0x10000000 + 19991 * 4;
+    const src = { ...fakeSource({}, {}, { ...seg, dataEnd, heapBegin: dataEnd, heapEnd: dataEnd }), loadWord: () => 1 };
+    const m = buildMemoryList(src, opts);
+    assert.ok(m.truncated);
+    assert.strictEqual(m.rows.length, 19999);
+    assert.ok(!('heading' in m.rows[m.rows.length - 1]));
   });
 
   test('other widths are rejected', () => {
