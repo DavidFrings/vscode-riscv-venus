@@ -57,6 +57,15 @@ suite('Unit: webview', () => {
     assert.ok(!/fill:\s*#000000/.test(html.match(/<rect[^>]*id="bg"[^>]*>/)![0]), 'robot #bg is not black');
   });
 
+  test('views use no inline event handlers (blocked by CSP)', () => {
+    for (const dir of ['ledmatrix', 'robot', 'sevensegboard']) {
+      for (const f of fs.readdirSync(path.join(root, 'src', dir)).filter(n => /\.(js|html|svg)$/.test(n))) {
+        const text = fs.readFileSync(path.join(root, 'src', dir, f), 'utf8');
+        assert.doesNotMatch(text, /\son[a-z]+\s*=\s*["']|setAttribute\(\s*["']on/i, `${dir}/${f}`);
+      }
+    }
+  });
+
   test('LED matrix reopens with its state', async function () {
     this.timeout(90000);
     const tabs = () => (vscode.window as any).tabGroups.all.flatMap((g: any) => g.tabs).filter((t: any) => t.label === 'LED Matrix');
