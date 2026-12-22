@@ -18,6 +18,7 @@
 * Walkthrough "Get started with RISC-V Venus".
 * LED Matrix, Robot and Seven Segment Board share one webview base class and use a Content Security Policy.
 * Views follow the VS Code color theme; switched-off LEDs are visible in dark themes.
+* New Memory view: memory map with 0x0 at the bottom, segments, labels, register markers, changed words, words/bytes switch; the address field takes hex, decimal, registers, labels and `sp+8`.
 
 ## 1.9.3
 * Publish to Open VSX via trusted publishing

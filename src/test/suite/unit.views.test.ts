@@ -218,8 +218,9 @@ suite('Terminal input ecall state (0x130/0x131)', () => {
   });
 });
 
-suite('Memory UI address handling', () => {
-  // The real simulator would start its own driver load in this test process; a stub memory is enough here.
+suite('Memory view without a program', () => {
+  // The real simulator would start its own driver load in this test process; a stub without program is what a
+  // view opened before any debug session sees.
   const simPath = require.resolve('../../runtime/riscvSimulator');
   const uiPath = require.resolve('../../memoryui/memoryUI');
   const saved = { sim: require.cache[simPath], ui: require.cache[uiPath] };
@@ -246,6 +247,7 @@ suite('Memory UI address handling', () => {
     visible: true,
     webview: {
       html: '',
+      cspSource: 'vscode-resource:',
       asWebviewUri: (u: vscode.Uri) => u,
       postMessage: (m: any) => { posted.push(m); return Promise.resolve(true); },
       onDidReceiveMessage: (h: Handler) => { handler = h; return { dispose() { } }; },
@@ -256,12 +258,12 @@ suite('Memory UI address handling', () => {
     dispose() { },
   });
 
-  /** Sends a message and returns [first, centre] row address of the latest update. */
+  /** Sends a message and returns the model of the latest loadState. */
   const send = (msg: any) => {
     posted.length = 0;
     handler(msg);
-    const lines = posted[posted.length - 1].lines;
-    return { first: lines[0].rowAddr, centre: lines[6].rowAddr, count: lines.length, lines };
+    assert.strictEqual(posted[posted.length - 1].command, 'loadState');
+    return posted[posted.length - 1].model;
   };
 
   setup(() => {
@@ -277,49 +279,31 @@ suite('Memory UI address handling', () => {
     (vscode.window as any).createWebviewPanel = orig;
   });
 
-  test('opening posts 13 rows around address 0', () => {
-    const { count, first } = send({ command: 'updateDisplayType', displayType: 'Hex' });
-    assert.strictEqual(count, 13);
-    assert.strictEqual(first, -24);
-  });
-
-  test('moveMemoryLocation parses hex with and without 0x, rounded down to a word', () => {
-    assert.strictEqual(send({ command: 'moveMemoryLocation', memAddress: '1000' }).centre, 0x1000);
-    assert.strictEqual(send({ command: 'moveMemoryLocation', memAddress: '0x2004' }).centre, 0x2004);
-    assert.strictEqual(send({ command: 'moveMemoryLocation', memAddress: 'ff' }).centre, 0xfc);
-    assert.strictEqual(send({ command: 'moveMemoryLocation', memAddress: 'FF' }).centre, 0xfc);
-  });
-
-  test('moveMemoryLocation with invalid input jumps to address 0', () => {
-    send({ command: 'moveMemoryLocation', memAddress: '1000' });
-    assert.strictEqual(send({ command: 'moveMemoryLocation', memAddress: 'zz' }).centre, 0);
-    send({ command: 'moveMemoryLocation', memAddress: '1000' });
-    assert.strictEqual(send({ command: 'moveMemoryLocation', memAddress: '' }).centre, 0);
-  });
-
-  test('moveMemoryJump selects the segment start, unknown segment falls back to text', () => {
-    assert.strictEqual(send({ command: 'moveMemoryJump', segment: 'Data' }).centre, 0x10000000);
-    assert.strictEqual(send({ command: 'moveMemoryJump', segment: 'Heap' }).centre, 0x10008000);
-    assert.strictEqual(send({ command: 'moveMemoryJump', segment: 'Stack' }).centre, 0x7ffffff0);
-    assert.strictEqual(send({ command: 'moveMemoryJump', segment: 'Nope' }).centre, 0);
-  });
-
-  test('moveMemoryUp and Down move by six rows, never below 0', () => {
-    send({ command: 'moveMemoryLocation', memAddress: '100' });
-    assert.strictEqual(send({ command: 'moveMemoryUp' }).centre, 0x100 + 24);
-    assert.strictEqual(send({ command: 'moveMemoryDown' }).centre, 0x100);
-    send({ command: 'moveMemoryLocation', memAddress: '8' });
+  test('a stop and a resize post an empty model, no exception', () => {
     posted.length = 0;
-    handler({ command: 'moveMemoryDown' });
-    assert.strictEqual(posted.length, 0);
+    memoryUi.getInstance().update();
+    assert.deepStrictEqual(posted[0].model.rows, []);
+    const model = send({ command: 'setRows', rows: 12 });
+    assert.deepStrictEqual(model.rows, []);
+    assert.strictEqual(model.order, 'desc');
+    assert.strictEqual(model.mode, 'words');
+    assert.strictEqual(model.followSp, false);
+    assert.strictEqual(model.error, undefined);
   });
 
-  test('bytes per row and display type change the formatting', () => {
-    send({ command: 'moveMemoryLocation', memAddress: '0' });
-    assert.strictEqual(send({ command: 'updateBytesPerRow', bytesPerRow: 8 }).lines[0].bytes.length, 8);
-    send({ command: 'updateDisplayType', displayType: 'Binary' });
-    assert.ok(send({ command: 'moveMemoryJump', segment: 'Text' }).lines[6].bytes.every((b: string) => /^[01]{8}$/.test(b)));
-    send({ command: 'updateDisplayType', displayType: 'Bogus' });
-    assert.ok(send({ command: 'moveMemoryJump', segment: 'Text' }).lines[6].bytes.every((b: string) => /^[01]{8}$/.test(b)));
+  test('goto without a program reports an error once', () => {
+    assert.strictEqual(send({ command: 'goto', text: 'sp' }).error, 'No program loaded.');
+    assert.strictEqual(send({ command: 'scroll', rows: 1 }).error, undefined);
+  });
+
+  test('mode, order and follow sp are taken over, invalid values ignored', () => {
+    assert.strictEqual(send({ command: 'setMode', mode: 'bytes' }).mode, 'bytes');
+    assert.strictEqual(send({ command: 'setMode', mode: 'nope' }).mode, 'bytes');
+    assert.strictEqual(send({ command: 'setOrder', order: 'asc' }).order, 'asc');
+    assert.strictEqual(send({ command: 'setOrder', order: 'up' }).order, 'asc');
+    assert.strictEqual(send({ command: 'followSp', on: true }).followSp, true);
+    posted.length = 0;
+    handler({ command: 'unknown' });
+    assert.strictEqual(posted.length, 0);
   });
 });
