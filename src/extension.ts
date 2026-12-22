@@ -55,7 +55,7 @@ export function activate(context: vscode.ExtensionContext) {
 		context.subscriptions.push(vscode.commands.registerCommand(`riscv-venus.variableFormat.${format}`, () => setVariableFormat(format)));
 	}
 	context.subscriptions.push(vscode.commands.registerCommand('riscv-venus.cycleVariableFormat', () => {
-		const current = REGISTER_FORMATS.indexOf(vscode.workspace.getConfiguration('riscv-venus').get('variableFormat') as any);
+		const current = (REGISTER_FORMATS as readonly string[]).indexOf(vscode.workspace.getConfiguration('riscv-venus').get<string>('variableFormat', 'hex'));
 		return setVariableFormat(REGISTER_FORMATS[(current + 1) % REGISTER_FORMATS.length]);
 	}));
 	registerFormatStatusBar(context);
@@ -191,6 +191,7 @@ function setVariableFormat(format: string) {
 /** Status bar item with the register format, shown while a Venus debug session exists; a click cycles the format. */
 function registerFormatStatusBar(context: vscode.ExtensionContext) {
 	const item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left);
+	item.name = 'Venus Register Format';
 	item.command = 'riscv-venus.cycleVariableFormat';
 	item.tooltip = 'Register format (click to change)';
 	const sessions = new Set<string>();

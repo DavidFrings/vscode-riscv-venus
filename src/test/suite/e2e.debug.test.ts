@@ -179,7 +179,8 @@ suite('E2E: debugging', () => {
       ['unsigned', '4294967295', '4294967295'],
       ['binary', '101', '101'.padStart(32, '0')],
       ['binary', '0x3', '11'.padStart(32, '0')],
-      ['ascii', 'A', '\u0000\u0000\u0000A'],
+      ['ascii', 'A', '...A'],
+      ['ascii', 'Hi!', '.Hi!'],
     ];
     const shown: string[] = [];
     for (const [format, input] of cases) {

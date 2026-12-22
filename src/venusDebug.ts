@@ -24,7 +24,7 @@ import { MemoryUI } from './memoryui/memoryUI';
 import { venusTerminal } from './terminal/venusTerminal';
 import { JsonObjectExpression } from 'typescript';
 import { Subject } from 'await-notify';
-import { formatRegister, parseRegister } from './registerFormat';
+import { formatRegister, parseRegister, settingsChangeAction } from './registerFormat';
 
 const riscvAsmScheme = 'venus_asm';
 
@@ -108,6 +108,7 @@ export class VenusDebugSession extends LoggingDebugSession {
 	private _supportsInvalidated = false;
 	/** True while the program is paused (after a 'stopped' event, until the next run or step request). */
 	private _stopped = false;
+	private _configListener: Disposable;
 	private _progressId = 10000;
 	private _cancelledProgressId: string | undefined = undefined;
 	private _isProgressCancellable = true;
@@ -124,13 +125,13 @@ export class VenusDebugSession extends LoggingDebugSession {
 		this.setDebuggerColumnsStartAt1(false);
 		this._runtime = new VenusRuntime();
 
-		workspace.onDidChangeConfiguration(e => {
-			if (e.affectsConfiguration('riscv-venus.variableFormat')) {
-				// only a display change: refresh the shown values, never pause a running program
-				if (this._stopped) {
-					this.sendEvent(this._supportsInvalidated ? new InvalidatedEvent(['variables']) : new StoppedEvent('settings changed', VenusDebugSession._threadId));
-				}
-			} else if (e != null) {
+		this._configListener = workspace.onDidChangeConfiguration(e => {
+			const cfg = workspace.getConfiguration('riscv-venus');
+			const keys = Object.keys(cfg).filter(k => typeof (cfg as any)[k] !== 'function');
+			const action = settingsChangeAction(section => e.affectsConfiguration(section), keys, this._stopped);
+			if (action === 'refresh' && this._supportsInvalidated) {
+				this.sendEvent(new InvalidatedEvent(['variables']));
+			} else if (action) {
 				this.sendEvent(new StoppedEvent('settings changed', VenusDebugSession._threadId));
 			}
 		});
@@ -684,6 +685,7 @@ export class VenusDebugSession extends LoggingDebugSession {
 	protected disconnectRequest(response: DebugProtocol.DisconnectResponse, args: DebugProtocol.DisconnectArguments) {
 		
 		this._runtime.stop(); // stops current run => stops execution!
+		this._stopped = false;
 
 		AssemblyView.getInstance().close();		
 		
@@ -698,6 +700,8 @@ export class VenusDebugSession extends LoggingDebugSession {
 
 	public dispose(): void {
 		if (VenusDebugSession.current === this) { VenusDebugSession.current = undefined; }
+		this._stopped = false;
+		this._configListener.dispose();
 		super.dispose();
 	}
 
@@ -781,7 +785,8 @@ export class VenusDebugSession extends LoggingDebugSession {
 				};
 				break;
 			}
-			case "decimal": {
+			case "decimal":
+			case "unsigned": {
 				floatFormatFunction = (decimal: any) => {
 					return decimal.toDecimal();
 				};
