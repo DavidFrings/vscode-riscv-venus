@@ -264,12 +264,12 @@ suite('Memory view without a program', () => {
     dispose() { },
   });
 
-  /** Sends a message and returns the model of the latest loadState. */
+  /** Sends a message and returns the latest loadState. */
   const send = (msg: any) => {
     posted.length = 0;
     handler(msg);
     assert.strictEqual(posted[posted.length - 1].command, 'loadState');
-    return posted[posted.length - 1].model;
+    return posted[posted.length - 1];
   };
 
   setup(() => {
@@ -285,32 +285,128 @@ suite('Memory view without a program', () => {
     (vscode.window as any).createWebviewPanel = orig;
   });
 
-  test('a stop and a resize post an empty model, no exception', () => {
+  test('a stop and a width change post an empty list, no exception', () => {
     posted.length = 0;
     memoryUi.getInstance().update();
-    assert.deepStrictEqual(posted[0].model.rows, []);
-    const model = send({ command: 'setRows', rows: 12 });
-    assert.deepStrictEqual(model.rows, []);
-    assert.strictEqual(model.order, 'desc');
-    assert.strictEqual(model.mode, 'words');
-    assert.strictEqual(model.followSp, false);
-    assert.strictEqual(model.error, undefined);
+    assert.deepStrictEqual(posted[0].list.rows, []);
+    const state = send({ command: 'setWidth', width: 2 });
+    assert.deepStrictEqual(state.list.rows, []);
+    assert.strictEqual(state.list.width, 2);
+    assert.strictEqual(state.list.labels, false);
+    assert.strictEqual(state.followSp, false);
+    assert.strictEqual(state.error, undefined);
+    assert.strictEqual(state.scrollTo, undefined);
+  });
+
+  test('the page\'s ready gets the state of a fresh panel', () => {
+    const state = send({ command: 'ready' });
+    assert.deepStrictEqual(state.list.rows, []);
+    assert.strictEqual(state.list.width, 4);
+    assert.strictEqual(state.scrollTo, undefined);
   });
 
   test('goto without a program reports an error once', () => {
     assert.strictEqual(send({ command: 'goto', text: 'sp' }).error, 'No program loaded.');
-    assert.strictEqual(send({ command: 'setRows', rows: 10 }).error, undefined);
+    assert.strictEqual(send({ command: 'labels', on: true }).error, undefined);
   });
 
-  test('mode, order and follow sp are taken over, invalid values ignored', () => {
-    assert.strictEqual(send({ command: 'setMode', mode: 'bytes' }).mode, 'bytes');
-    assert.strictEqual(send({ command: 'setMode', mode: 'nope' }).mode, 'bytes');
-    assert.strictEqual(send({ command: 'setOrder', order: 'asc' }).order, 'asc');
-    assert.strictEqual(send({ command: 'setOrder', order: 'up' }).order, 'asc');
+  test('width, labels and follow sp are taken over, invalid values ignored', () => {
+    assert.strictEqual(send({ command: 'setWidth', width: 1 }).list.width, 1);
+    assert.strictEqual(send({ command: 'setWidth', width: 3 }).list.width, 1);
+    assert.strictEqual(send({ command: 'setWidth', width: '4' }).list.width, 4);
+    assert.strictEqual(send({ command: 'labels', on: true }).list.labels, true);
     assert.strictEqual(send({ command: 'followSp', on: true }).followSp, true);
+    assert.deepStrictEqual(send({ command: 'unfold', gapFrom: 0x100, gapTo: 0x162 }).expanded, [{ from: 0x100, to: 0x162 }], '99 bytes');
+    assert.deepStrictEqual(send({ command: 'unfold', gapFrom: 0x100, gapTo: 0x162 }).expanded, [], 'the second click closes it');
     posted.length = 0;
+    handler({ command: 'unfold', gapFrom: 0x100, gapTo: 0x163 }); // 100 bytes
+    handler({ command: 'unfold', gapFrom: 'x', gapTo: 0x10 });
+    handler({ command: 'unfold', gapFrom: 0x20, gapTo: 0x10 });
     handler({ command: 'unknown' });
+    handler({ command: 'setRows', rows: 10 });
+    handler({ command: 'scroll', rows: 1 });
     assert.strictEqual(posted.length, 0);
+  });
+});
+
+suite('Memory view with a stub program', () => {
+  // A stub driver with a 16 byte program; loadWord counts its calls so the work per message can be checked.
+  const simPath = require.resolve('../../runtime/riscvSimulator');
+  const uiPath = require.resolve('../../memoryui/memoryUI');
+  const saved = { sim: require.cache[simPath], ui: require.cache[uiPath] };
+  let memoryUi: typeof import('../../memoryui/memoryUI').MemoryUI;
+  let loads = 0;
+
+  suiteSetup(() => {
+    delete require.cache[uiPath];
+    require.cache[simPath] = { id: simPath, filename: simPath, loaded: true, exports: {
+      driver: {
+        sim: { linkedProgram: { prog: { textSize: 16, dataSize: 4 } }, getPC: () => 0, getHeapEnd: () => 0x10008000 },
+        getInstructions: () => [], getRegister: (id: number) => (id === 2 ? 0x7ffffff0 : 0),
+        loadWord: (a: number) => { loads++; return a < 16 || a === 0x10000000 ? 0x13 : 0; },
+      },
+      venus_main: { venusbackend: { riscv: { MemorySegments: { TEXT_BEGIN: 0, STATIC_BEGIN: 0x10000000, HEAP_BEGIN: 0x10008000, STACK_BEGIN: 0x7ffffff0 } } } },
+    } } as any;
+    memoryUi = require('../../memoryui/memoryUI').MemoryUI;
+  });
+
+  suiteTeardown(() => {
+    for (const [p, e] of [[simPath, saved.sim], [uiPath, saved.ui]] as const) {
+      if (e) { require.cache[p] = e; } else { delete require.cache[p]; }
+    }
+  });
+
+  let handler: (m: any) => void;
+  let posted: any[];
+  let orig: typeof vscode.window.createWebviewPanel;
+  const send = (msg: any) => {
+    posted.length = 0;
+    handler(msg);
+    assert.strictEqual(posted[posted.length - 1].command, 'loadState');
+    return posted[posted.length - 1];
+  };
+
+  setup(() => {
+    posted = [];
+    orig = vscode.window.createWebviewPanel;
+    (vscode.window as any).createWebviewPanel = () => ({
+      visible: true,
+      webview: {
+        html: '', cspSource: 'vscode-resource:', asWebviewUri: (u: vscode.Uri) => u,
+        postMessage: (m: any) => { posted.push(m); return Promise.resolve(true); },
+        onDidReceiveMessage: (h: (m: any) => void) => { handler = h; return { dispose() { } }; },
+      },
+      onDidDispose: () => ({ dispose() { } }),
+      onDidChangeViewState: () => ({ dispose() { } }),
+      reveal() { },
+      dispose() { },
+    });
+    memoryUi.instance = undefined;
+    memoryUi.createNewInstance(root).show();
+  });
+
+  teardown(() => {
+    memoryUi.instance?.dispose();
+    (vscode.window as any).createWebviewPanel = orig;
+  });
+
+  test('a goto into a gap builds the list once', () => {
+    send({ command: 'ready' });
+    loads = 0;
+    send({ command: 'labels', on: false });
+    const one = loads;
+    loads = 0;
+    const far = send({ command: 'goto', text: '0x40000000' });
+    assert.strictEqual(far.scrollTo, 0x40000000);
+    assert.ok(far.list.rows.some((r: any) => r.addr === 0x40000000));
+    // one build plus the 50 unfolded rows, not two builds
+    assert.ok(loads <= one + 50, `goto read ${loads} words, one build reads ${one}`);
+  });
+
+  test('ready scrolls to the last jump, unless the reloaded page restores its own top row', () => {
+    send({ command: 'goto', text: '0x10000000' });
+    assert.strictEqual(send({ command: 'ready' }).scrollTo, 0x10000000, 'a fresh page');
+    assert.strictEqual(send({ command: 'ready', top: 0x7ffffff0 }).scrollTo, undefined, 'a reloaded page keeps its position');
   });
 });
 

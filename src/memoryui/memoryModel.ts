@@ -16,36 +16,11 @@ export interface MemorySource {
 	disasm(addr: number): string | undefined;
 }
 
-export interface MemoryRow {
-	addr: number;
-	/** 4 bytes in words mode, 16 in bytes mode, in memory order. */
-	bytes: number[];
-	segment: Segment;
-	labels: string[];
-	regs: string[];
-	changed: boolean;
-	disasm?: string;
-}
-
-/** Collapsed run of empty rows; `gapTo` is the last byte (inclusive). */
-export interface GapRow { gapFrom: number; gapTo: number; segment: Segment; }
-
-export interface MemoryView { anchor: number; rows: number; order: 'desc' | 'asc'; mode: 'words' | 'bytes'; followSp?: boolean; }
-
-export interface MemoryModel {
-	segments: Segments & { sp: number; gp: number; pc: number };
-	rows: (MemoryRow | GapRow)[];
-	order: 'desc' | 'asc';
-	mode: 'words' | 'bytes';
-	followSp: boolean;
-	error?: string;
-}
-
 export const ABI_NAMES = ['zero', 'ra', 'sp', 'gp', 'tp', 't0', 't1', 't2', 's0', 's1', 'a0', 'a1', 'a2', 'a3', 'a4', 'a5',
 	'a6', 'a7', 's2', 's3', 's4', 's5', 's6', 's7', 's8', 's9', 's10', 's11', 't3', 't4', 't5', 't6'];
 
 const MAX_ADDR = 0xFFFFFFFF;
-/** Most empty rows of data, heap or stack read for one gap row; a longer run becomes several gap rows. 8192 words keep the default data tail up to the heap in one row. */
+/** Most empty words of data, heap or stack read in one run; a longer run continues into the same gap row. */
 const MAX_RUN = 8192;
 const NUM = '0[xX][0-9a-fA-F]+|\\d+';
 const ADDRESS = new RegExp(`^\\s*([A-Za-z_.$][\\w.$]*|${NUM})\\s*(?:([+-])\\s*(${NUM}))?\\s*$`);
@@ -73,103 +48,167 @@ export function parseAddress(text: string, regs: Record<string, number>, labels:
 	return { addr: value };
 }
 
-/**
- * Rows from `view.anchor` in display order: `desc` walks down (anchor row on top), `asc` walks up.
- * `sp` and `pc` always mark their row; other registers (not `zero`) only if they point into data, heap or stack,
- * or for `ra` into text, so counters and constants get no marker.
- * Four or more consecutive empty rows (outside text, zero, no label or register) of one segment become one gap row.
- * `prev` holds the word values of the last stop; a row is `changed` if one of its words differs.
- */
-export function buildMemoryModel(src: MemorySource, view: MemoryView, prev?: Map<number, number>): MemoryModel {
-	const size = view.mode === 'bytes' ? 16 : 4;
-	const step = view.order === 'desc' ? -size : size;
-	const rowOf = (a: number) => a - (a % size);
+/** Segment bounds as the views show them, from the simulator's segments and sp. */
+function layout(src: MemorySource) {
 	const s = src.segments;
 	const sp = (src.regs.sp ?? s.stackBegin) >>> 0;
 	// an sp outside [heap end, 0x80000000) (sp = 0, sp moved into .data) does not stretch the stack down to it
 	const stackLow = sp >= s.heapEnd && sp < 0x80000000 ? Math.min(sp, s.stackBegin) : s.stackBegin;
 	// `.data_start` can move the data above the heap; below the heap the data segment reaches up to it
 	const dataEnd = s.dataBegin < s.heapBegin ? Math.max(s.dataEnd, s.heapBegin) : s.dataEnd;
-
 	const segmentOf = (a: number): Segment =>
 		a >= s.textBegin && a < s.textEnd ? 'text'
 			: a >= s.dataBegin && a < dataEnd ? 'data'
 				: a >= s.heapBegin && a < s.heapEnd ? 'heap'
 					: a >= stackLow && a < 0x80000000 ? 'stack' : 'free';
+	return { sp, stackLow, dataEnd, segmentOf, bounds: [s.textBegin, s.textEnd, s.dataBegin, dataEnd, s.heapBegin, s.heapEnd, stackLow] };
+}
 
-	const mark = (map: Map<number, string[]>, addr: number, name: string) => {
-		const r = rowOf(addr >>> 0);
-		map.set(r, [...(map.get(r) ?? []), name]);
-	};
+export interface MemoryListOptions { width: 1 | 2 | 4; labels: boolean; unfolded: Array<{ from: number; to: number }>; }
+
+export interface ListRow { addr: number; bytes: number[]; segment: Segment; labels: string[]; sp: boolean; changed: boolean; disasm?: string; }
+
+/** Folded run of empty rows; `gapTo` is the last byte (inclusive). `unscanned`: past the per-segment scan limit, not read. */
+export interface ListGap { gapFrom: number; gapTo: number; segment: Segment; unscanned?: boolean; }
+
+export interface MemoryList {
+	segments: Segments & { sp: number };
+	rows: (ListRow | ListGap | { heading: Segment })[];
+	width: 1 | 2 | 4;
+	labels: boolean;
+	truncated?: boolean;
+}
+
+/** First address not listed. */
+export const LIST_END = 0x80000000;
+/** Most words of one segment read per list (about 130 ms); the rest is an unscanned gap. */
+const MAX_SCAN = 262144;
+const MAX_ITEMS = 20000;
+const UNFOLD_ROWS = 50;
+
+/**
+ * The whole list from below 0x80000000 down to 0x0. A heading starts each segment. Four or more empty rows (free
+ * space, or zero in data, heap and stack, not sp, no shown label, not changed) fold into one gap unless inside `opts.unfolded`.
+ * Free space and the unscanned rest of a segment are never read, only the unfolded rows in them.
+ * `prev` holds the listed words of the last stop; once there was a stop, a word missing from it was folded, so it was 0.
+ * `seen` receives every word of a listed row.
+ */
+export function buildMemoryList(src: MemorySource, opts: MemoryListOptions, prev?: Map<number, number>, seen?: Map<number, number>): MemoryList {
+	const w = opts.width;
+	if (w !== 1 && w !== 2 && w !== 4) { throw new RangeError(`Invalid row width: ${w}`); }
+	const { sp, segmentOf, bounds } = layout(src);
+	const rowOf = (a: number) => a - (a % w);
+
+	// rows that never fold: sp and, when shown, labels
+	const stops = new Set<number>(sp < LIST_END ? [rowOf(sp)] : []);
 	const labelsAt = new Map<number, string[]>();
-	for (const [name, addr] of Object.entries(src.labels)) { mark(labelsAt, addr, name); }
-	const regsAt = new Map<number, string[]>();
-	for (const [name, value] of Object.entries(src.regs)) {
-		const seg = segmentOf(value >>> 0);
-		if (name === 'sp' || (name !== 'zero' && seg !== 'free' && (seg !== 'text' || name === 'ra'))) { mark(regsAt, value, name); }
+	if (opts.labels) {
+		for (const [name, addr] of Object.entries(src.labels)) {
+			const r = rowOf(addr >>> 0);
+			labelsAt.set(r, [...(labelsAt.get(r) ?? []), name]);
+			stops.add(r);
+		}
 	}
-	mark(regsAt, src.pc, 'pc');
-
-	// Rows where the segment can change or that carry a mark; free space is skipped from one stop to the next.
-	const stops = new Set<number>([0, rowOf(MAX_ADDR), ...labelsAt.keys(), ...regsAt.keys()]);
-	for (const b of [s.textBegin, s.textEnd, s.dataBegin, dataEnd, s.heapBegin, s.heapEnd, stackLow, 0x80000000]) {
-		stops.add(rowOf(b));
-		if (b > 0) { stops.add(rowOf(b - 1)); }
-	}
-	const sortedStops = [...stops].sort((x, y) => step > 0 ? x - y : y - x);
-	const nextStop = (a: number) => step > 0
-		? sortedStops.find(x => x > a) ?? MAX_ADDR + 1
-		: sortedStops.find(x => x < a) ?? -size;
-
-	const words = (a: number) => {
-		const w: number[] = [];
-		for (let i = 0; i < size; i += 4) { w.push(src.loadWord(a + i) >>> 0); }
-		return w;
+	const unfolded = opts.unfolded.map(i => ({ from: Math.max(0, i.from), to: Math.min(LIST_END - 1, i.to) })).filter(i => i.from <= i.to);
+	const shown = (a: number) => stops.has(a) || unfolded.some(i => a <= i.to && a + w - 1 >= i.from);
+	/** Highest shown row in [lo, a], or -1. */
+	const nextShown = (a: number, lo: number) => {
+		let best = -1;
+		for (const i of unfolded) {
+			const r = Math.min(rowOf(i.to), a);
+			if (r >= lo && r + w - 1 >= i.from) { best = Math.max(best, r); }
+		}
+		for (const r of stops) { if (r >= lo && r <= a) { best = Math.max(best, r); } }
+		return best;
 	};
-	const isEmpty = (a: number, seg: Segment) => seg !== 'text' && !labelsAt.has(a) && !regsAt.has(a)
-		// shortcut: free space is assumed empty and never read, so stores outside the segments are hidden; read it if that matters
-		&& (seg === 'free' || words(a).every(w => w === 0));
-	const inRange = (a: number) => a >= 0 && a <= MAX_ADDR;
 
-	const row = (a: number): MemoryRow => {
-		const ws = words(a);
-		const segment = segmentOf(a);
-		const r: MemoryRow = {
-			addr: a,
-			bytes: ws.flatMap(w => [w & 0xff, (w >>> 8) & 0xff, (w >>> 16) & 0xff, w >>> 24]),
-			segment,
-			labels: labelsAt.get(a) ?? [],
-			regs: regsAt.get(a) ?? [],
-			changed: ws.some((w, i) => { const p = prev?.get(a + 4 * i); return p !== undefined && (p >>> 0) !== w; }),
-		};
-		if (segment === 'text' && size === 4) { r.disasm = src.disasm(a); }
+	let cachedAt = -1;
+	let cachedWord = 0;
+	// at width 1 and 2 consecutive rows share a word: read it once
+	const wordAt = (at: number) => {
+		if (at !== cachedAt) { cachedAt = at; cachedWord = src.loadWord(at) >>> 0; }
+		return cachedWord;
+	};
+	const bytesAt = (a: number) => {
+		const word = wordAt(a - (a % 4));
+		return Array.from({ length: w }, (_, i) => (word >>> (8 * ((a % 4) + i))) & 0xff);
+	};
+	const changedAt = (a: number) => !!prev?.size && wordAt(a - (a % 4)) !== (prev.get(a - (a % 4)) ?? 0) >>> 0;
+	const row = (a: number, segment: Segment): ListRow => {
+		const at = a - (a % 4);
+		const word = wordAt(at);
+		seen?.set(at, word);
+		const r: ListRow = { addr: a, bytes: bytesAt(a), segment, labels: labelsAt.get(a) ?? [], sp: sp >= a && sp < a + w, changed: changedAt(a) };
+		if (segment === 'text' && w === 4) { r.disasm = src.disasm(a); }
 		return r;
 	};
 
-	const rows: (MemoryRow | GapRow)[] = [];
-	let a = rowOf(Math.min(Math.max(view.anchor, 0), MAX_ADDR));
-	while (rows.length < view.rows && inRange(a)) {
-		const seg = segmentOf(a);
-		let b = a;
-		let run = 0;
-		while (inRange(b) && segmentOf(b) === seg && (seg === 'free' || run++ < MAX_RUN) && isEmpty(b, seg)) {
-			b = seg === 'free' ? nextStop(b) : b + step;
-		}
-		if (Math.abs(b - a) >= 4 * size) {
-			rows.push({ gapFrom: Math.min(a, b - step), gapTo: Math.max(a, b - step) + size - 1, segment: seg });
-			a = b;
-			continue;
-		}
-		for (const end = b === a ? a + step : b; a !== end && rows.length < view.rows; a += step) { rows.push(row(a)); }
+	// pieces [lo, hi) of one segment, top first; a row belongs to the segment of its first byte
+	const edges = [...new Set([0, LIST_END, ...bounds.filter(b => b > 0 && b < LIST_END).map(b => rowOf(b + w - 1))])].sort((x, y) => y - x);
+	const pieces: { lo: number; hi: number; segment: Segment }[] = [];
+	for (let i = 1; i < edges.length; i++) {
+		const segment = segmentOf(edges[i]);
+		const last = pieces[pieces.length - 1];
+		if (last?.segment === segment) { last.lo = edges[i]; } else { pieces.push({ lo: edges[i], hi: edges[i - 1], segment }); }
 	}
 
-	return {
-		segments: { ...s, sp, gp: (src.regs.gp ?? 0) >>> 0, pc: src.pc >>> 0 },
-		rows,
-		order: view.order,
-		mode: view.mode,
-		followSp: !!view.followSp,
+	const rows: MemoryList['rows'] = [];
+	/** Adds a gap, merged into the gap right above it if that one is of the same kind. */
+	const pushGap = (gap: ListGap) => {
+		const last = rows[rows.length - 1];
+		if (last && 'gapFrom' in last && last.gapFrom === gap.gapTo + 1 && last.segment === gap.segment && !last.unscanned === !gap.unscanned) {
+			last.gapFrom = gap.gapFrom;
+		} else {
+			rows.push(gap);
+		}
 	};
+	// past MAX_ITEMS nothing more is read: only gaps and the rows that are always shown (sp, labels, unfolded)
+	let truncated = false;
+	for (const { lo, hi, segment } of pieces) {
+		if (segment !== 'free') { rows.push({ heading: segment }); }
+		let a = hi - w;
+		while (a >= lo) {
+			if (rows.length >= MAX_ITEMS) { truncated = true; }
+			const scanned = (x: number) => !truncated && segment !== 'free' && hi - x <= 4 * MAX_SCAN;
+			if (!scanned(a)) {
+				const r = nextShown(a, lo);
+				const gapFrom = r < 0 ? lo : r + w;
+				if (a + w - gapFrom >= 4 * w) {
+					pushGap({ gapFrom, gapTo: a + w - 1, segment, ...(segment !== 'free' ? { unscanned: true } : {}) });
+					a = gapFrom - w;
+				} else {
+					rows.push(row(a, segment));
+					a -= w;
+				}
+				continue;
+			}
+			let b = a;
+			let run = 0;
+			while (segment !== 'text' && b >= lo && run * w < 4 * MAX_RUN && scanned(b) && !shown(b) && !changedAt(b) && bytesAt(b).every(x => x === 0)) {
+				b -= w;
+				run++;
+			}
+			const last = rows[rows.length - 1];
+			// a short zero tail right below a gap (its run hit MAX_RUN) joins that gap
+			const joins = last !== undefined && 'gapFrom' in last && last.gapFrom === a + w && last.segment === segment && !last.unscanned;
+			if (run >= 4 || (run > 0 && joins)) {
+				pushGap({ gapFrom: b + w, gapTo: a + w - 1, segment });
+				a = b;
+			} else {
+				rows.push(row(a, segment));
+				a -= w;
+			}
+		}
+	}
+
+	return { segments: { ...src.segments, sp }, rows, width: w, labels: opts.labels, ...(truncated ? { truncated } : {}) };
+}
+
+/** 50 rows centred on `addr`, aligned to `width`, inside [0, 0x7FFFFFFF]. */
+export function unfoldAround(addr: number, width: number): { from: number; to: number } {
+	const size = UNFOLD_ROWS * width;
+	const from = Math.min(Math.max(addr - (addr % width) - (UNFOLD_ROWS / 2) * width, 0), LIST_END - size);
+	return { from, to: from + size - 1 };
 }
 
 interface Cached { sim: unknown; labels: Record<string, number>; disasm: Map<number, string>; }

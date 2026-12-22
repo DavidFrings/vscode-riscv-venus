@@ -14,8 +14,9 @@ suite('E2E: Memory view before any debug session', () => {
     try {
       await vscode.extensions.getExtension(`${pkg.publisher}.${pkg.name}`)!.activate();
       await vscode.commands.executeCommand('riscv-venus.openMemory');
-      const model: any = await vscode.commands.executeCommand('riscv-venus.memoryTestHook', { command: 'setRows', rows: 20 });
-      assert.deepStrictEqual(model.rows, []);
+      const state: any = await vscode.commands.executeCommand('riscv-venus.memoryTestHook', { command: 'setWidth', width: 2 });
+      assert.deepStrictEqual(state.list.rows, []);
+      assert.strictEqual(state.list.width, 2);
       assert.strictEqual((await vscode.commands.executeCommand<any>('riscv-venus.memoryTestHook', { command: 'goto', text: 'sp' })).error, 'No program loaded.');
       await vscode.commands.executeCommand('workbench.action.closeAllEditors');
     } finally {
