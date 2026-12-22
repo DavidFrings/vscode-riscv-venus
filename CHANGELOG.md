@@ -1,4 +1,5 @@
 ## Unreleased
+* Show Venus assembler errors in the editor while you type (setting riscv-venus.diagnostics.enabled)
 * Install the RISC-V syntax highlighting extension (sunshaoce.RISC-V) together with Venus via extensionPack
 * Fix activation for workspaces containing only .S files
 * Remove unused AppVeyor configuration
