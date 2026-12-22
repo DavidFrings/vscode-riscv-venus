@@ -1,0 +1,149 @@
+import * as assert from 'assert';
+import * as vscode from 'vscode';
+import { resetSimulatorDefaults, startSession, writeProgram } from './helpers/session';
+
+const pkg = require('../../../package.json');
+const POLL_MS = 10000;
+// longer than the 300 ms lint debounce: a lint that was going to happen has happened by then
+const SETTLE_MS = 1500;
+
+function sleep(ms: number) { return new Promise(r => setTimeout(r, ms)); }
+
+/** Polls the diagnostics of `uri` until `pred` holds (up to 10 s) and returns them. */
+async function diagnostics(uri: vscode.Uri, pred: (d: vscode.Diagnostic[]) => boolean): Promise<vscode.Diagnostic[]> {
+	let d = vscode.languages.getDiagnostics(uri);
+	for (let i = 0; i < POLL_MS / 100 && !pred(d); i++) {
+		await sleep(100);
+		d = vscode.languages.getDiagnostics(uri);
+	}
+	assert.ok(pred(d), 'unexpected diagnostics: ' + JSON.stringify(d.map(x => [x.range.start.line, x.message])));
+	return d;
+}
+
+async function open(source: string, name = 'test.s'): Promise<vscode.TextDocument> {
+	const doc = await vscode.workspace.openTextDocument(writeProgram(source, name));
+	await vscode.window.showTextDocument(doc);
+	assert.strictEqual(doc.languageId, 'riscv');
+	return doc;
+}
+
+/** Opens `source` and returns its diagnostics once exactly one is reported. */
+async function single(source: string): Promise<vscode.Diagnostic> {
+	const doc = await open(source);
+	const [d] = await diagnostics(doc.uri, x => x.length === 1);
+	return d;
+}
+
+async function setEnabled(value: boolean | undefined) {
+	await vscode.workspace.getConfiguration('riscv-venus').update('diagnostics.enabled', value, vscode.ConfigurationTarget.Global);
+}
+
+suite('Diagnostics', () => {
+	setup(async () => {
+		await resetSimulatorDefaults();
+		await vscode.extensions.getExtension(`${pkg.publisher}.${pkg.name}`)!.activate();
+	});
+	teardown(async () => {
+		if (vscode.debug.activeDebugSession) { await vscode.debug.stopDebugging(vscode.debug.activeDebugSession); }
+		await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+		await resetSimulatorDefaults();
+	});
+
+	test('setting is contributed with default true', () => {
+		const p = pkg.contributes.configuration.properties['riscv-venus.diagnostics.enabled'];
+		assert.strictEqual(p.type, 'boolean');
+		assert.strictEqual(p.default, true);
+	});
+
+	test('valid program has no diagnostics', async () => {
+		const doc = await open('main:\n  li a0, 10\n  jal x0, end\nend:\n  ecall\n');
+		await sleep(SETTLE_MS);
+		assert.deepStrictEqual(vscode.languages.getDiagnostics(doc.uri), []);
+	});
+
+	test('unknown instruction is an error on its line', async () => {
+		const d = await single('main:\n  foo x1, x2\n');
+		assert.strictEqual(d.range.start.line, 1);
+		assert.strictEqual(d.severity, vscode.DiagnosticSeverity.Error);
+		assert.strictEqual(d.source, 'venus');
+		assert.match(d.message, /foo/);
+		assert.doesNotMatch(d.message, /main\.S|\n/);
+	});
+
+	test('wrong operand count is an error', async () => {
+		const d = await single('main:\n  add x1, x2\n');
+		assert.strictEqual(d.range.start.line, 1);
+		assert.match(d.message, /arguments/);
+	});
+
+	test('invalid register is an error', async () => {
+		const d = await single('main:\n  addi x1, x99, 1\n');
+		assert.strictEqual(d.range.start.line, 1);
+		assert.match(d.message, /x99/);
+	});
+
+	test('addi immediate out of 12 bit range is an error', async () => {
+		const d = await single('main:\n  addi x1, x0, 5000\n');
+		assert.strictEqual(d.range.start.line, 1);
+		assert.match(d.message, /5000/);
+	});
+
+	test('branch to an undefined label is an error', async () => {
+		const d = await single('main:\n  beq x0, x0, nowhere\n');
+		assert.strictEqual(d.range.start.line, 1);
+		assert.match(d.message, /nowhere/);
+	});
+
+	test('extension instruction Venus does not know is reported as unsupported', async () => {
+		const d = await single('main:\n  fmv.x.w x1, f0\n');
+		assert.strictEqual(d.range.start.line, 1);
+		assert.match(d.message, /Not supported by Venus \(RV32IM\)/);
+	});
+
+	test('error on line 5 is reported on line 5', async () => {
+		const d = await single('main:\n  li a0, 1\n  li a1, 2\n  add a2, a0, a1\n  sub a3, a0\n  ecall\n');
+		assert.strictEqual(d.range.start.line, 4);
+	});
+
+	test('fixing the text removes the diagnostic', async () => {
+		const doc = await open('main:\n  foo x1, x2\n');
+		await diagnostics(doc.uri, x => x.length === 1);
+		const edit = new vscode.WorkspaceEdit();
+		edit.replace(doc.uri, doc.lineAt(1).range, '  add x1, x2, x3');
+		assert.ok(await vscode.workspace.applyEdit(edit));
+		await diagnostics(doc.uri, x => x.length === 0);
+	});
+
+	test('setting off clears diagnostics, on brings them back', async () => {
+		const doc = await open('main:\n  foo x1, x2\n');
+		await diagnostics(doc.uri, x => x.length === 1);
+		try {
+			await setEnabled(false);
+			await diagnostics(doc.uri, x => x.length === 0);
+			await setEnabled(true);
+			await diagnostics(doc.uri, x => x.length === 1);
+		} finally {
+			await resetSimulatorDefaults();
+		}
+	});
+
+	test('no lint while a Venus session runs, lint again after it ends', async function () {
+		this.timeout(120000);
+		const doc = await open('main:\n  li a0, 10\n  ecall\n');
+		await sleep(SETTLE_MS);
+		assert.deepStrictEqual(vscode.languages.getDiagnostics(doc.uri), []);
+		const s = await startSession(doc.uri.fsPath, { stopOnEntry: true });
+		try {
+			await s.waitFor('stopped');
+			const edit = new vscode.WorkspaceEdit();
+			edit.insert(doc.uri, new vscode.Position(1, 0), '  foo x1, x2\n');
+			assert.ok(await vscode.workspace.applyEdit(edit));
+			await sleep(SETTLE_MS);
+			assert.deepStrictEqual(vscode.languages.getDiagnostics(doc.uri), [], 'linted during the session');
+		} finally {
+			await s.stop();
+		}
+		const [d] = await diagnostics(doc.uri, x => x.length === 1);
+		assert.strictEqual(d.range.start.line, 1);
+	});
+});
