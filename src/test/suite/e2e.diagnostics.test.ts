@@ -257,4 +257,23 @@ suite('Diagnostics', () => {
 		const [d] = await diagnostics(doc.uri, x => x.length === 1);
 		assert.strictEqual(d.range.start.line, 1);
 	});
+
+	test('a failed start keeps every assembler error in Problems', async function () {
+		this.timeout(120000);
+		const doc = await open('.data\nmsg: .string "Hi!\\n"\n.text\nmain:\n    la a1, msg\n    li a0, 4\n    ecall\n    addd a0, a0, a0\n    jal x0, ende\n    li a0, 10\n    ecall\n');
+		await setEnabled(true);
+		const s = await startSession(doc.uri.fsPath);
+		try {
+			await s.waitFor('terminated');
+		} finally {
+			await s.stop();
+		}
+		await diagnostics(doc.uri, x => x.length > 0);
+		await sleep(SETTLE_MS);
+		const d = vscode.languages.getDiagnostics(doc.uri);
+		assert.deepStrictEqual(d.map(x => [x.range.start.line, x.message]).sort(), [
+			[7, 'instruction with name addd not found'],
+			[8, 'label ende used but not defined'],
+		]);
+	});
 });
