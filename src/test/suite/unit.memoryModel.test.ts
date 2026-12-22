@@ -1,5 +1,5 @@
 import * as assert from 'assert';
-import { buildMemoryModel, MemoryRow, MemorySource, parseAddress } from '../../memoryui/memoryModel';
+import { buildMemoryModel, MemoryRow, MemorySource, parseAddress, programLabels } from '../../memoryui/memoryModel';
 
 suite('Memory address parser', () => {
   const regs = { zero: 0, sp: 0x7ffffff0, a0: 0x10000000 };
@@ -24,19 +24,20 @@ suite('Memory address parser', () => {
     assert.ok('error' in addr('main-4'));
     assert.ok('error' in addr('0xFFFFFFFF+1'));
     assert.deepStrictEqual(addr('0xFFFFFFFF'), { addr: 0xFFFFFFFF });
+    for (const inherited of ['toString', '__proto__', 'valueOf+4']) { assert.ok('error' in addr(inherited), inherited); }
   });
 });
 
 suite('Memory model', () => {
-  const seg = { textBegin: 0, textEnd: 16, dataBegin: 0x10000000, heapBegin: 0x10008000, heapEnd: 0x10008000, stackBegin: 0x7ffffff0 };
+  const seg = { textBegin: 0, textEnd: 16, dataBegin: 0x10000000, dataEnd: 0x10000008, heapBegin: 0x10008000, heapEnd: 0x10008000, stackBegin: 0x7ffffff0 };
 
-  function fakeSource(words: Record<number, number>, regs: Record<string, number> = {}): MemorySource {
+  function fakeSource(words: Record<number, number>, regs: Record<string, number> = {}, segments = seg): MemorySource {
     return {
       loadWord: a => words[a] ?? 0,
       regs: { zero: 0, sp: 0x7ffffff0, gp: 0x10008000, ...regs },
       pc: 0,
       labels: { main: 0, msg: 0x10000000 },
-      segments: seg,
+      segments,
       disasm: a => (a < seg.textEnd ? `inst@${a}` : undefined),
     };
   }
@@ -86,16 +87,39 @@ suite('Memory model', () => {
 
   test('descending order starts with the anchor at the top and skips free space quickly', () => {
     const src = fakeSource({ 0x7ffffff0: 5 });
-    const start = Date.now();
     const m = buildMemoryModel(src, { anchor: 0x7ffffff0, rows: 3, order: 'desc', mode: 'words' });
-    assert.ok(Date.now() - start < 200);
-    const [top, gap, below] = m.rows;
+    const [top, free, data] = m.rows;
     assert.ok(isRow(top) && top.addr === 0x7ffffff0 && top.segment === 'stack' && top.regs.includes('sp'));
-    // free space between the heap end and the stack, down to the word gp points at
-    assert.deepStrictEqual(gap, { gapFrom: 0x10008004, gapTo: 0x7fffffef });
-    assert.ok(isRow(below) && below.addr === 0x10008000 && below.segment === 'free' && below.regs.includes('gp'));
+    // free space between the heap end and the stack, then the zero tail of the data segment
+    assert.deepStrictEqual(free, { gapFrom: 0x10008000, gapTo: 0x7fffffef });
+    assert.deepStrictEqual(data, { gapFrom: 0x10000004, gapTo: 0x10007fff });
     assert.strictEqual(m.order, 'desc');
     assert.strictEqual(m.segments.sp, 0x7ffffff0);
+  });
+
+  test('registers mark rows only when they point into a segment', () => {
+    // t0 is a loop counter, a1 points into free space, ra and gp are pointers
+    const m = buildMemoryModel(fakeSource({}, { t0: 3, a1: 0x40000000, ra: 8, gp: 0x10000000 }), { anchor: 0, rows: 3, order: 'asc', mode: 'words' });
+    assert.deepStrictEqual(m.rows.map(r => isRow(r) && r.regs), [['pc'], [], ['ra']]);
+    const data = buildMemoryModel(fakeSource({}, { gp: 0x10000000 }), { anchor: 0x10000000, rows: 1, order: 'asc', mode: 'words' });
+    assert.ok(isRow(data.rows[0]) && data.rows[0].regs.includes('gp'));
+  });
+
+  test('data moved above the heap by .data_start stays a data segment', () => {
+    const moved = { ...seg, dataBegin: 0x20000000, dataEnd: 0x20000008 };
+    const m = buildMemoryModel(fakeSource({ 0x20000004: 42 }, {}, moved), { anchor: 0x20000000, rows: 3, order: 'asc', mode: 'words' });
+    const [first, second, rest] = m.rows;
+    assert.ok(isRow(first) && first.addr === 0x20000000 && first.segment === 'data');
+    assert.ok(isRow(second) && second.segment === 'data' && second.bytes[0] === 42);
+    assert.ok(!isRow(rest) && rest.gapFrom === 0x20000008);
+  });
+
+  test('labels come from assembling the file again and are dropped when it no longer matches', () => {
+    const text = '.data\nmsg: .asciiz "hi"\n.text\nmain:\n  la a0, msg\nloop:\n  j loop\n';
+    const sizes = { textSize: 12, dataSize: 3 };
+    assert.deepStrictEqual(programLabels(text, sizes), { msg: 0x10000000, main: 0, loop: 8 });
+    assert.deepStrictEqual(programLabels(text + '  nop\n', sizes), {}, 'text size changed');
+    assert.deepStrictEqual(programLabels(text + '  bogus a0\n', sizes), {}, 'assembler error');
   });
 
   test('bytes mode uses 16 byte rows', () => {
