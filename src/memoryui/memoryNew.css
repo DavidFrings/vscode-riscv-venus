@@ -142,12 +142,13 @@ th {
 	border-bottom: 1px solid var(--vscode-panel-border);
 }
 
-tr.seg td:first-child { border-left: 4px solid; }
-.seg-text { border-color: var(--seg-text); }
-.seg-data { border-color: var(--seg-data); }
-.seg-heap { border-color: var(--seg-heap); }
-.seg-stack { border-color: var(--seg-stack); }
-.seg-free { border-color: var(--vscode-panel-border); }
+/* the stripe colour comes from the row's segment; headings carry it too */
+.seg-text { --seg: var(--seg-text); }
+.seg-data { --seg: var(--seg-data); }
+.seg-heap { --seg: var(--seg-heap); }
+.seg-stack { --seg: var(--seg-stack); }
+.seg-free { --seg: var(--vscode-panel-border); }
+tr.seg td:first-child, tr.heading td { border-left: 4px solid var(--seg); }
 
 tr.heading td {
 	padding-top: 4px;

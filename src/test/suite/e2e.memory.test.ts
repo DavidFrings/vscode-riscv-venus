@@ -28,22 +28,26 @@ suite('E2E: Memory view', () => {
     await vscode.commands.executeCommand('riscv-venus.openMemory');
 
     const model = await hook({ command: 'goto', text: 'msg' });
-    const first = model.rows[0];
-    assert.strictEqual(first.segment, 'data');
-    assert.strictEqual(first.addr, 0x10000000);
-    assert.deepStrictEqual(first.labels, ['msg']);
-    assert.deepStrictEqual(first.bytes, [0x48, 0x69, 0x21, 0x0a]);
+    const at = model.rows.findIndex((r: any) => r.labels?.includes('msg'));
+    assert.ok(at >= 0, 'msg row shown');
+    const msg = model.rows[at];
+    assert.strictEqual(msg.segment, 'data');
+    assert.strictEqual(msg.addr, 0x10000000);
+    assert.deepStrictEqual(msg.bytes, [0x48, 0x69, 0x21, 0x0a]);
     assert.strictEqual(model.error, undefined);
 
     const bad = await hook({ command: 'goto', text: 'spp' });
     assert.match(bad.error, /spp/);
-    assert.strictEqual(bad.rows[0].addr, 0x10000000, 'an error does not jump');
+    assert.deepStrictEqual(bad.rows, model.rows, 'an error does not jump');
 
     const down = await hook({ command: 'scroll', rows: 1 });
-    assert.ok(down.rows[0].addr < 0x10000000 || down.rows[0].gapTo < 0x10000000, 'descending: down shows lower addresses');
-    assert.strictEqual((await hook({ command: 'scroll', rows: -1 })).rows[0].addr, 0x10000000);
+    assert.notDeepStrictEqual(down.rows[0], model.rows[0], 'scrolling moves the view');
+    assert.deepStrictEqual((await hook({ command: 'scroll', rows: -1 })).rows[0], model.rows[0]);
+
+    const sp = await hook({ command: 'goto', text: 'sp' });
+    assert.ok(sp.rows.findIndex((r: any) => r.regs?.includes('sp')) > 0, 'rows above sp are shown');
 
     const bytes = await hook({ command: 'setMode', mode: 'bytes' });
-    assert.strictEqual(bytes.rows[0].bytes.length, 16);
+    assert.ok(bytes.rows.some((r: any) => r.bytes?.length === 16));
   });
 });

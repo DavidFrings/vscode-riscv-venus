@@ -23,6 +23,8 @@ export class MemoryUI extends VenusWebviewPanel {
 	private seen = new Map<number, number>();
 	/** Bring `sp` into view at the next build (set by a stop or by switching follow on). */
 	private followPending = false;
+	/** Wheel rows not applied yet (scrolling is throttled through `schedule()`). */
+	private pendingScroll = 0;
 	/** Parse error of the last `goto`, sent once. */
 	private error: string | undefined;
 	private lastModel: MemoryModel | undefined;
@@ -59,8 +61,11 @@ export class MemoryUI extends VenusWebviewPanel {
 
 	/** Called on every stop. */
 	public update() {
-		this.prevStop = this.seen;
-		this.seen = new Map();
+		// a hidden panel read nothing since the last stop: keep comparing against the stop it last showed
+		if (this.seen.size) {
+			this.prevStop = this.seen;
+			this.seen = new Map();
+		}
 		this.followPending = !!this.view.followSp;
 		if (this.panel?.visible) { this.postState(); }
 	}
@@ -74,6 +79,7 @@ export class MemoryUI extends VenusWebviewPanel {
 	/** Test hook (e2e tests reach the bundled view only through a command): handles `message`, returns the last model. */
 	public testMessage(message?: any): MemoryModel | undefined {
 		if (message) { this.onMessage(message); }
+		this.flush();
 		return this.lastModel;
 	}
 
@@ -88,12 +94,13 @@ export class MemoryUI extends VenusWebviewPanel {
 			case 'goto': {
 				const src = this.source();
 				const r = src ? parseAddress(String(m.text ?? ''), src.regs, src.labels) : { error: 'No program loaded.' };
-				if ('error' in r) { this.error = r.error; } else { this.view.anchor = r.addr; }
+				if ('error' in r) { this.error = r.error; } else { this.view.anchor = this.centred(src!, r.addr); }
 				break;
 			}
 			case 'scroll':
-				this.scroll(Math.trunc(Number(m.rows)) || 0);
-				break;
+				this.pendingScroll += Math.trunc(Number(m.rows)) || 0;
+				this.schedule();
+				return;
 			case 'setMode':
 				if (m.mode === 'words' || m.mode === 'bytes') { this.view.mode = m.mode; }
 				break;
@@ -116,7 +123,9 @@ export class MemoryUI extends VenusWebviewPanel {
 
 	private source(): MemorySource | undefined {
 		try {
-			return simulatorSource();
+			const src = simulatorSource();
+			// the driver keeps an empty program until the first session loads one
+			return src.segments.textEnd > src.segments.textBegin ? src : undefined;
 		} catch {
 			// no session yet or no program loaded: the view stays empty
 			return undefined;
@@ -130,9 +139,10 @@ export class MemoryUI extends VenusWebviewPanel {
 			const segments = { textBegin: 0, textEnd: 0, dataBegin: 0, dataEnd: 0, heapBegin: 0, heapEnd: 0, stackBegin: 0, sp: 0, gp: 0, pc: 0 };
 			model = { segments, rows: [], order: this.view.order, mode: this.view.mode, followSp: !!this.view.followSp };
 		} else {
+			if (this.pendingScroll) { this.view.anchor = this.moved(src, this.view.anchor, this.pendingScroll); }
 			model = buildMemoryModel(src, this.view, this.prevStop);
 			if (this.followPending && !model.rows.some(r => 'addr' in r && r.regs.includes('sp'))) {
-				this.view.anchor = model.segments.sp;
+				this.view.anchor = this.centred(src, model.segments.sp);
 				model = buildMemoryModel(src, this.view, this.prevStop);
 			}
 			for (const r of model.rows) {
@@ -144,20 +154,25 @@ export class MemoryUI extends VenusWebviewPanel {
 			}
 		}
 		this.followPending = false;
+		this.pendingScroll = 0;
 		if (this.error) { model.error = this.error; this.error = undefined; }
 		return model;
 	}
 
-	/** Moves the first row by `n` display rows (down if positive); a gap counts as one row. */
-	private scroll(n: number) {
-		const src = this.source();
-		if (!src || !n) { return; }
+	/** First row that shows `addr` in the middle of the view. */
+	private centred(src: MemorySource, addr: number): number {
+		return this.moved(src, addr, -Math.floor(this.view.rows / 2));
+	}
+
+	/** First row `n` display rows below `from` (above if negative); a gap counts as one row. */
+	private moved(src: MemorySource, from: number, n: number): number {
+		if (!n) { return from; }
 		const desc = this.view.order === 'desc';
 		const size = this.view.mode === 'bytes' ? 16 : 4;
-		// walk from the first row towards the target: down the display follows the display order
-		const walk = buildMemoryModel(src, { ...this.view, rows: Math.abs(n) + 1, order: desc === n > 0 ? 'desc' : 'asc' });
+		// walk from `from` towards the target: down the display follows the display order
+		const walk = buildMemoryModel(src, { ...this.view, anchor: from, rows: Math.abs(n) + 1, order: desc === n > 0 ? 'desc' : 'asc' });
 		const r = walk.rows[Math.min(Math.abs(n), walk.rows.length - 1)];
-		if (!r) { return; }
-		this.view.anchor = 'addr' in r ? r.addr : desc ? r.gapTo + 1 - size : r.gapFrom;
+		if (!r) { return from; }
+		return 'addr' in r ? r.addr : desc ? r.gapTo + 1 - size : r.gapFrom;
 	}
 }

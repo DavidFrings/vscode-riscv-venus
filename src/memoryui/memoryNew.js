@@ -55,7 +55,7 @@ wrap.addEventListener('wheel', e => {
 
 let rows = 0;
 new ResizeObserver(() => {
-	const rowHeight = tbody.querySelector('tr')?.offsetHeight || 20;
+	const rowHeight = tbody.querySelector('tr.seg')?.offsetHeight || 20;
 	// leave room for the header and a few segment headings
 	const n = Math.max(1, Math.floor(wrap.clientHeight / rowHeight) - 4);
 	if (n !== rows) {
@@ -110,8 +110,8 @@ function renderTable(m) {
 		}
 		if (r.segment !== segment) {
 			segment = r.segment;
-			const h = el('tr', 'heading');
-			const td = el('td', 'seg-' + segment, SEGMENT_TITLES[segment]);
+			const h = el('tr', 'heading seg-' + segment);
+			const td = el('td', '', SEGMENT_TITLES[segment]);
 			td.colSpan = head.length;
 			h.append(td);
 			out.push(h);

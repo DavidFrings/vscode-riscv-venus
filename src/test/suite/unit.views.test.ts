@@ -219,8 +219,8 @@ suite('Terminal input ecall state (0x130/0x131)', () => {
 });
 
 suite('Memory view without a program', () => {
-  // The real simulator would start its own driver load in this test process; a stub without program is what a
-  // view opened before any debug session sees.
+  // The real simulator would start its own driver load in this test process. The stub has the shape of the real
+  // driver before any debug session: a simulator with an empty linked program (text size 0), nothing throws.
   const simPath = require.resolve('../../runtime/riscvSimulator');
   const uiPath = require.resolve('../../memoryui/memoryUI');
   const saved = { sim: require.cache[simPath], ui: require.cache[uiPath] };
@@ -228,7 +228,13 @@ suite('Memory view without a program', () => {
 
   suiteSetup(() => {
     delete require.cache[uiPath];
-    require.cache[simPath] = { id: simPath, filename: simPath, loaded: true, exports: { driver: { loadByte: () => 0 } } } as any;
+    require.cache[simPath] = { id: simPath, filename: simPath, loaded: true, exports: {
+      driver: {
+        sim: { linkedProgram: { prog: { textSize: 0, dataSize: 0 } }, getPC: () => 0, getHeapEnd: () => 0x10008000 },
+        getInstructions: () => [], getRegister: () => 0, loadWord: () => 0,
+      },
+      venus_main: { venusbackend: { riscv: { MemorySegments: { TEXT_BEGIN: 0, STATIC_BEGIN: 0x10000000, HEAP_BEGIN: 0x10008000, STACK_BEGIN: 0x7ffffff0 } } } },
+    } } as any;
     memoryUi = require('../../memoryui/memoryUI').MemoryUI;
   });
 
@@ -293,7 +299,7 @@ suite('Memory view without a program', () => {
 
   test('goto without a program reports an error once', () => {
     assert.strictEqual(send({ command: 'goto', text: 'sp' }).error, 'No program loaded.');
-    assert.strictEqual(send({ command: 'scroll', rows: 1 }).error, undefined);
+    assert.strictEqual(send({ command: 'setRows', rows: 10 }).error, undefined);
   });
 
   test('mode, order and follow sp are taken over, invalid values ignored', () => {
