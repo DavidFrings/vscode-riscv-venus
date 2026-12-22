@@ -191,7 +191,8 @@ suite('Unit: resolveDebugConfiguration', () => {
     assert.strictEqual(c.type, 'venus');
     assert.strictEqual(c.request, 'launch');
     assert.strictEqual(c.name, 'Launch');
-    assert.strictEqual(c.program, doc.uri.fsPath);   // ${file} is already resolved
+    // ${file} is already resolved; Uri.fsPath lower-cases the Windows drive letter, so compare as Uris
+    assert.strictEqual(vscode.Uri.file(c.program).fsPath, doc.uri.fsPath);
     assert.strictEqual(c.stopOnEntry, true);
   });
 
