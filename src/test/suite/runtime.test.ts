@@ -203,10 +203,13 @@ suite('VenusRuntime run loop', () => {
   test('maxSteps still stops an endless loop', async function () {
     this.timeout(30000);
     const rt = await loadProgram(ENDLESS, { maxInstructionsPerSecond: 0, maxSteps: 5000 });
-    const done = nextEvent(rt, 'end', 'stopOnStep');
-    rt.start(false);
-    // the step-limit error ends the run via runEnd(), which reports a stop, as before
-    assert.strictEqual(await done, 'stopOnStep');
-    await loadProgram(ENDLESS, { maxSteps: -1 }); // simulator settings are global
+    try {
+      const done = nextEvent(rt, 'end', 'stopOnStep');
+      rt.start(false);
+      // the step-limit error ends the run via runEnd(), which reports a stop, as before
+      assert.strictEqual(await done, 'stopOnStep');
+    } finally {
+      await loadProgram(ENDLESS, { maxSteps: -1 }); // simulator settings are global
+    }
   });
 });

@@ -112,7 +112,7 @@ export class VenusRuntime extends EventEmitter {
 	}
 
 	private _stopAtBreakpoint = true;
-private _maxInstructionsPerSecond = 0;
+	private _maxInstructionsPerSecond = 0;
 
 	private sourceLineToPc: Map<string, number[]> = new Map<string, number[]>();
 	private pcToAssemblyLine: Map<number, AssemblyLine> = new Map<number, AssemblyLine>();
