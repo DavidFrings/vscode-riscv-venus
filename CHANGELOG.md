@@ -1,4 +1,6 @@
 ## Unreleased
+* Register format: ASCII shows bytes outside 0x20..0x7E as `.`
+* Register format: new Unsigned format, switch it in the status bar or the Variables context menu; changing it no longer pauses the program. Editing a register reads the input in the current format: in Hex `41` is 0x41 (enter `-1` as `-0x1` or switch to Dec); `0x…` works in every format
 * Memory view: hexdump-style Value (right-aligned unsigned number) and ASCII columns instead of Content
 * Venus Options: clearer icons (list-tree, lightbulb, database, circuit-board, robot, output)
 * Diagnostics: report every assembler error and undefined label, not just the first
