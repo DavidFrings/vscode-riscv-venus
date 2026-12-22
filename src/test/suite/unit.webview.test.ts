@@ -35,6 +35,26 @@ suite('Unit: webview', () => {
     assert.ok(!html.includes('Cat Coding'));
   });
 
+  test('views use theme variables', () => {
+    for (const f of ['ledmatrix/venusLedMatrixUI.css', 'robot/venusRobotUI.css', 'sevensegboard/venusSevenSegBoardUI.css']) {
+      const css = fs.readFileSync(path.join(root, 'src', f), 'utf8');
+      assert.match(css, /background[^;]*var\(--vscode-/, f);
+      assert.match(css, /[^-]color:\s*var\(--vscode-/, f);
+    }
+  });
+
+  test('LED off colour is not black', () => {
+    const black = /#0{3,6}\b|rgb\(\s*0,\s*0,\s*0\s*\)|\bblack\b/i;
+    for (const f of ['ledmatrix/venusLedMatrixUI.js', 'robot/venusRobotUI.js']) {
+      const js = fs.readFileSync(path.join(root, 'src', f), 'utf8');
+      const off = js.match(/offColor\s*[:=]\s*[`"']([^`"']+)[`"']/);
+      assert.ok(off, f);
+      assert.ok(!black.test(off[1]), `${f}: ${off[1]}`);
+    }
+    const html = fs.readFileSync(path.join(root, 'src/robot/venusRobotUI.html'), 'utf8');
+    assert.ok(!/id="bg"[^>]*>/.test(html) || !/fill:\s*#000000/.test(html.match(/<rect[^>]*id="bg"[^>]*>/)![0]), 'robot #bg is not black');
+  });
+
   test('LED matrix reopens with its state', async function () {
     this.timeout(90000);
     const tabs = () => (vscode.window as any).tabGroups.all.flatMap((g: any) => g.tabs).filter((t: any) => t.label === 'LED Matrix');

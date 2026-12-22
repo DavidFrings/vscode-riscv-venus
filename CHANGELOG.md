@@ -16,6 +16,7 @@
 * Walkthrough "Get started with RISC-V Venus".
 * Views share one base class and use a Content Security Policy.
 * Robot and Seven Segment Board use the shared webview base class with a Content Security Policy.
+* Views follow the VS Code color theme; switched-off LEDs are visible in dark themes.
 
 ## 1.9.3
 * Publish to Open VSX via trusted publishing

@@ -1,5 +1,5 @@
 class LedMatrix {
-	static offColor  = `rgb(0, 0, 0)`;
+	static offColor  = `#2b2b2b`;
 	/**
 	 *
 	 * @param {number} xCount x amount of leds
