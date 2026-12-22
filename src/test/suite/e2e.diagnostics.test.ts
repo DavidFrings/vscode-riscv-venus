@@ -1,6 +1,6 @@
 import * as assert from 'assert';
 import * as vscode from 'vscode';
-import { resetSimulatorDefaults, startSession, writeProgram } from './helpers/session';
+import { register, resetSimulatorDefaults, startSession, writeProgram } from './helpers/session';
 
 const pkg = require('../../../package.json');
 const POLL_MS = 10000;
@@ -150,6 +150,26 @@ suite('Diagnostics', () => {
 		} finally {
 			await resetSimulatorDefaults();
 		}
+	});
+
+	test('linting .data_start does not break the next debug start or lint', async function () {
+		this.timeout(120000);
+		await vscode.workspace.getConfiguration('riscv-venus').update('variableFormat', 'decimal', vscode.ConfigurationTarget.Global);
+		await open('.data_start 0x1\n', 'datastart.s');
+		await sleep(SETTLE_MS);
+		const s = await startSession(writeProgram('.data\nx: .word 5\n.text\nli a1, 1234\nli a0, 10\necall\n'), { stopOnEntry: true });
+		try {
+			// a failed assembly still stops on entry, so check that the program really runs
+			await s.waitFor('stopped', b => b.reason === 'entry');
+			await s.session.customRequest('next', { threadId: 1 });
+			await s.waitFor('stopped', b => b.reason === 'step', 20000);
+			assert.strictEqual(await register(s, 'a1'), '1234');
+		} finally {
+			await s.stop();
+		}
+		// needs assembler pass two, which a broken STATIC_BEGIN makes throw (a throwing lint reports nothing)
+		const d = await single('main:\n  jal x0, nowhere\n');
+		assert.strictEqual(d.range.start.line, 1);
 	});
 
 	test('no lint while a Venus session runs, lint again after it ends', async function () {

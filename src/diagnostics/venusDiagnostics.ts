@@ -37,6 +37,18 @@ function linesUsing(text: string, label: string): number[] {
  * there are none, the linker's "label X used but not defined" (single file only; `.import` files are skipped).
  */
 function lint(text: string): Problem[] {
+	// `.data_start` and a text overflow rewrite these globals, and no debug start resets them
+	const seg = simulator.venus_main.venusbackend.riscv.MemorySegments;
+	const { STATIC_BEGIN, TEXT_BEGIN } = seg;
+	try {
+		return assembleAndLink(text);
+	} finally {
+		seg.STATIC_BEGIN = STATIC_BEGIN;
+		seg.TEXT_BEGIN = TEXT_BEGIN;
+	}
+}
+
+function assembleAndLink(text: string): Problem[] {
 	const vb = simulator.venus_main.venusbackend;
 	const out = vb.assembler.Assembler.assemble_6hosri$(text);
 	const problems: Problem[] = [];
