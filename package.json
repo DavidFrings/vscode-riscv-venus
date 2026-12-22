@@ -230,14 +230,6 @@
 				}
 			]
 		},
-		"menus": {
-			"view/title": [
-				{
-					"command": "riscv-venus.openAssembly",
-					"when": "view == venusAssembly"
-				}
-			]
-		},
 		"languages": [
 			{
 				"id": "riscv",
