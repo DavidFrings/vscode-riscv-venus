@@ -110,6 +110,7 @@ body.vscode-high-contrast .controls button[aria-pressed="true"] { box-shadow: in
 
 table {
 	width: 100%;
+	table-layout: fixed;
 	border-collapse: separate;
 	border-spacing: 0;
 	font-family: var(--vscode-editor-font-family);
@@ -124,8 +125,12 @@ th, td {
 	white-space: nowrap;
 }
 
-/* the last column takes the spare width */
-th:last-child, td:last-child { width: 100%; }
+/* content widths in characters of the editor font (lengths set by the script; the padding comes on top); Content takes the rest */
+th.col-address { width: calc(10ch + 44px); }
+th.col-label { width: calc(var(--label) * 1ch); }
+th.col-bytes { width: calc(var(--bytes) * 1ch); }
+td { overflow: hidden; text-overflow: ellipsis; }
+td.addr { text-overflow: clip; }
 
 th {
 	position: sticky;

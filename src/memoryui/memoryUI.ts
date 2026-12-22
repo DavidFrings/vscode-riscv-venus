@@ -29,6 +29,10 @@ export class MemoryUI extends VenusWebviewPanel {
 	/** Parse error of the last `goto`, sent once. */
 	private error: string | undefined;
 	private lastState: LoadState | undefined;
+	/** The list last posted, while memory has not changed since (cleared at a stop or a new session). */
+	private lastList: MemoryList | undefined;
+	/** A jump made while the page reloads (template switch): its `ready` must scroll there, not to its stored position. */
+	private jumpPending = false;
 	/** Template of the open panel; the setting picks it when the panel opens, the button in the view switches it. */
 	private layout: 'new' | 'classic' = 'new';
 	private classic = new ClassicState();
@@ -82,6 +86,7 @@ export class MemoryUI extends VenusWebviewPanel {
 			this.seen = new Map();
 		}
 		this.followPending = this.followSp;
+		this.lastList = undefined;
 		if (this.panel?.visible) { this.postState(); }
 	}
 
@@ -92,6 +97,7 @@ export class MemoryUI extends VenusWebviewPanel {
 		this.opts.unfolded = [];
 		this.expanded = [];
 		this.keep = undefined;
+		this.lastList = undefined;
 		// the old scroll position means nothing in the new program
 		this.followPending = true;
 		// a stop on entry posts no update: show the new program now (called after it is assembled); also when hidden,
@@ -119,6 +125,7 @@ export class MemoryUI extends VenusWebviewPanel {
 		// an explicit jump wins over following sp
 		if (src && this.followPending && this.scrollTo === undefined && list.segments.sp < LIST_END) { this.keep = this.scrollTo = this.rowOf(list.segments.sp); }
 		this.followPending = false;
+		this.lastList = src ? list : undefined;
 		this.lastState = { command: 'loadState', list, expanded: [...this.expanded], followSp: this.followSp, scrollTo: this.scrollTo, error: this.error };
 		this.scrollTo = this.error = undefined;
 		this.post(this.lastState);
@@ -161,8 +168,10 @@ export class MemoryUI extends VenusWebviewPanel {
 				if ((m.layout === 'new' || m.layout === 'classic') && m.layout !== this.layout) { this.switchLayout(m.layout); }
 				break;
 			case 'ready':
-				// a freshly loaded page (new panel, template switch, reload) may have missed the last jump
-				if (this.layout === 'new') { this.scrollTo = this.keep; }
+				// a freshly loaded page (new panel, template switch) may have missed the last jump; a reloaded one
+				// (tab switch) sends the top row it showed and restores it itself
+				if (this.layout === 'new' && (m.top === undefined || this.jumpPending)) { this.scrollTo = this.keep; }
+				this.jumpPending = false;
 				break;
 			// classic view
 			case 'moveMemoryJump':
@@ -197,7 +206,9 @@ export class MemoryUI extends VenusWebviewPanel {
 	/** Scrolls to `addr` at the next build; a target inside a folded gap unfolds 50 rows around it first. */
 	private jump(src: MemorySource, addr: number) {
 		const row = this.rowOf(addr);
-		if (!buildMemoryList(src, this.listOptions(), this.prevStop).rows.some(r => 'addr' in r && r.addr === row)) {
+		// the list on screen tells whether the target is folded; build one only if memory changed since
+		const list = this.lastList?.width === this.opts.width ? this.lastList : buildMemoryList(src, this.listOptions(), this.prevStop);
+		if (!list.rows.some(r => 'addr' in r && r.addr === row)) {
 			this.opts.unfolded.push(unfoldAround(addr, this.opts.width));
 			// keep the list bounded: the oldest jump targets fold again
 			if (this.opts.unfolded.length > MAX_JUMPS) { this.opts.unfolded.shift(); }
@@ -223,6 +234,7 @@ export class MemoryUI extends VenusWebviewPanel {
 			this.classic.address = this.keep ?? src?.regs.sp ?? 0;
 		} else {
 			const addr = this.keep = this.classic.address >>> 0;
+			this.jumpPending = true;
 			if (src && addr < LIST_END) { this.jump(src, addr); }
 		}
 		this.layout = layout;

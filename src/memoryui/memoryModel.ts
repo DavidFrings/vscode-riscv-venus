@@ -20,7 +20,7 @@ export const ABI_NAMES = ['zero', 'ra', 'sp', 'gp', 'tp', 't0', 't1', 't2', 's0'
 	'a6', 'a7', 's2', 's3', 's4', 's5', 's6', 's7', 's8', 's9', 's10', 's11', 't3', 't4', 't5', 't6'];
 
 const MAX_ADDR = 0xFFFFFFFF;
-/** Most empty rows of data, heap or stack read for one gap row; a longer run becomes several gap rows. 8192 words keep the default data tail up to the heap in one row. */
+/** Most empty words of data, heap or stack read in one run; a longer run continues into the same gap row. */
 const MAX_RUN = 8192;
 const NUM = '0[xX][0-9a-fA-F]+|\\d+';
 const ADDRESS = new RegExp(`^\\s*([A-Za-z_.$][\\w.$]*|${NUM})\\s*(?:([+-])\\s*(${NUM}))?\\s*$`);
@@ -81,8 +81,8 @@ export interface MemoryList {
 
 /** First address not listed. */
 export const LIST_END = 0x80000000;
-/** Most words of one segment read per list; the rest is an unscanned gap. */
-const MAX_SCAN = 1048576;
+/** Most words of one segment read per list (about 130 ms); the rest is an unscanned gap. */
+const MAX_SCAN = 262144;
 const MAX_ITEMS = 20000;
 const UNFOLD_ROWS = 50;
 
@@ -153,22 +153,28 @@ export function buildMemoryList(src: MemorySource, opts: MemoryListOptions, prev
 	}
 
 	const rows: MemoryList['rows'] = [];
-	let truncated = false;
-	walk: for (const { lo, hi, segment } of pieces) {
-		if (segment !== 'free') {
-			// a heading needs room for at least one item after it
-			if (rows.length >= MAX_ITEMS - 1) { truncated = true; break; }
-			rows.push({ heading: segment });
+	/** Adds a gap, merged into the gap right above it if that one is of the same kind. */
+	const pushGap = (gap: ListGap) => {
+		const last = rows[rows.length - 1];
+		if (last && 'gapFrom' in last && last.gapFrom === gap.gapTo + 1 && last.segment === gap.segment && !last.unscanned === !gap.unscanned) {
+			last.gapFrom = gap.gapFrom;
+		} else {
+			rows.push(gap);
 		}
+	};
+	// past MAX_ITEMS nothing more is read: only gaps and the rows that are always shown (sp, labels, unfolded)
+	let truncated = false;
+	for (const { lo, hi, segment } of pieces) {
+		if (segment !== 'free') { rows.push({ heading: segment }); }
 		let a = hi - w;
 		while (a >= lo) {
-			if (rows.length >= MAX_ITEMS) { truncated = true; break walk; }
-			const scanned = (x: number) => segment !== 'free' && hi - x <= 4 * MAX_SCAN;
+			if (rows.length >= MAX_ITEMS) { truncated = true; }
+			const scanned = (x: number) => !truncated && segment !== 'free' && hi - x <= 4 * MAX_SCAN;
 			if (!scanned(a)) {
 				const r = nextShown(a, lo);
 				const gapFrom = r < 0 ? lo : r + w;
 				if (a + w - gapFrom >= 4 * w) {
-					rows.push({ gapFrom, gapTo: a + w - 1, segment, ...(segment !== 'free' ? { unscanned: true } : {}) });
+					pushGap({ gapFrom, gapTo: a + w - 1, segment, ...(segment !== 'free' ? { unscanned: true } : {}) });
 					a = gapFrom - w;
 				} else {
 					rows.push(row(a, segment));
@@ -178,12 +184,15 @@ export function buildMemoryList(src: MemorySource, opts: MemoryListOptions, prev
 			}
 			let b = a;
 			let run = 0;
-			while (segment !== 'text' && b >= lo && run < MAX_RUN && scanned(b) && !shown(b) && !changedAt(b) && bytesAt(b).every(x => x === 0)) {
+			while (segment !== 'text' && b >= lo && run * w < 4 * MAX_RUN && scanned(b) && !shown(b) && !changedAt(b) && bytesAt(b).every(x => x === 0)) {
 				b -= w;
 				run++;
 			}
-			if (run >= 4) {
-				rows.push({ gapFrom: b + w, gapTo: a + w - 1, segment });
+			const last = rows[rows.length - 1];
+			// a short zero tail right below a gap (its run hit MAX_RUN) joins that gap
+			const joins = last !== undefined && 'gapFrom' in last && last.gapFrom === a + w && last.segment === segment && !last.unscanned;
+			if (run >= 4 || (run > 0 && joins)) {
+				pushGap({ gapFrom: b + w, gapTo: a + w - 1, segment });
 				a = b;
 			} else {
 				rows.push(row(a, segment));

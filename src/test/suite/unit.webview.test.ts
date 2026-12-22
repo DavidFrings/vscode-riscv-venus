@@ -88,18 +88,21 @@ suite('Unit: webview', () => {
     await vscode.commands.executeCommand('workbench.action.closeAllEditors');
   });
 
-  test('memory content column: text as ASCII, numbers unsigned and signed at the row width', () => {
+  test('memory content column: always the number, text only for text-like rows', () => {
     const js = fs.readFileSync(path.join(root, 'src/memoryui/memoryNew.js'), 'utf8');
     const pick = (name: string) => js.match(new RegExp(`const ${name} = .*`))![0];
     const body = js.match(/function content[\s\S]*?\r?\n}\r?\n/)![0];
     const content = new Function(`${pick('printable')}\n${body}; return content;`)();
-    assert.strictEqual(content([0x48, 0x69, 0x21, 0x0a], 'data'), '"Hi!\u00b7"');
+    assert.strictEqual(content([0x48, 0x69, 0x21, 0x0a], 'data'), '169961800 "Hi!\u00b7"');
+    assert.strictEqual(content([0x41, 0, 0, 0], 'data'), '65', '.word 65 is a number, not "A"');
     assert.strictEqual(content([0x48, 0x69, 0x21, 0x0a], 'text'), '169961800', 'no text in the text segment');
-    assert.strictEqual(content([1, 0, 0, 0], 'data'), '1');
     assert.strictEqual(content([0, 0, 0, 0], 'stack'), '0');
     assert.strictEqual(content([0xff, 0xff, 0xff, 0xff], 'stack'), '4294967295 (-1)');
     assert.strictEqual(content([0xfe, 0xff], 'heap'), '65534 (-2)');
+    assert.strictEqual(content([0x48, 0x69], 'data'), '26952 "Hi"');
+    assert.strictEqual(content([0x41], 'data'), "65 'A'");
     assert.strictEqual(content([0x80], 'data'), '128 (-128)');
+    assert.strictEqual(content([0x0a], 'data'), '10');
   });
 
   test('extra template values are substituted', () => {

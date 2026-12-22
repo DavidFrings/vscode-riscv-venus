@@ -8,14 +8,18 @@ const SEGMENT_TITLES = { text: 'Text', data: 'Data', heap: 'Heap \u2191', stack:
 const hex = (n, digits = 8) => (n >>> 0).toString(16).toUpperCase().padStart(digits, '0');
 const printable = b => b >= 0x20 && b <= 0x7e;
 
-/** Content of a row: quoted text if it looks like text (not in text), else the unsigned value and, if different, the signed one. */
+/** Content of a row: the unsigned value and, if different, the signed one; outside text also the characters if the
+    row looks like text (a single printable byte, or at least two printable bytes and nothing else but zero or whitespace). */
 function content(bytes, segment) {
-	const texty = segment !== 'text' && bytes.some(printable) && bytes.every(b => printable(b) || b === 0 || b === 9 || b === 10 || b === 13);
-	if (texty) { return '"' + bytes.map(b => printable(b) ? String.fromCharCode(b) : '\u00b7').join('') + '"'; }
 	const unsigned = bytes.reduceRight((v, b) => v * 256 + b, 0);
 	const bits = 8 * bytes.length;
 	const signed = unsigned >= 2 ** (bits - 1) ? unsigned - 2 ** bits : unsigned;
-	return signed === unsigned ? String(unsigned) : `${unsigned} (${signed})`;
+	const number = signed === unsigned ? String(unsigned) : `${unsigned} (${signed})`;
+	if (segment === 'text') { return number; }
+	const shown = bytes.filter(printable).length;
+	if (bytes.length === 1) { return shown ? `${number} '${String.fromCharCode(bytes[0])}'` : number; }
+	const texty = shown >= 2 && bytes.every(b => printable(b) || b === 0 || b === 9 || b === 10 || b === 13);
+	return texty ? `${number} "${bytes.map(b => printable(b) ? String.fromCharCode(b) : '\u00b7').join('')}"` : number;
 }
 
 const el = (tag, cls, text) => {
@@ -36,17 +40,28 @@ const tbody = document.querySelector('tbody');
 const empty = document.getElementById('empty');
 
 let state;
-address.value = vscode.getState()?.address ?? '';
+const saved = vscode.getState() ?? {};
+address.value = saved.address ?? '';
+/** Top row of the page before a reload (tab switch), restored at the first render. */
+let restoreTop = saved.top;
+const save = () => vscode.setState({ address: address.value, top: topVisible()?.addr });
 
 address.addEventListener('keydown', e => {
 	if (e.key !== 'Enter') { return; }
-	vscode.setState({ address: address.value });
+	save();
 	vscode.postMessage({ command: 'goto', text: address.value });
 });
 widths.forEach(b => b.addEventListener('click', () => vscode.postMessage({ command: 'setWidth', width: Number(b.dataset.width) })));
 labels.addEventListener('click', () => vscode.postMessage({ command: 'labels', on: !state?.list.labels }));
 followSp.addEventListener('click', () => vscode.postMessage({ command: 'followSp', on: !state?.followSp }));
 document.getElementById('layout').addEventListener('click', () => vscode.postMessage({ command: 'setLayout', layout: 'classic' }));
+
+let saving = false;
+wrap.addEventListener('scroll', () => {
+	if (saving) { return; }
+	saving = true;
+	requestAnimationFrame(() => { saving = false; save(); });
+}, { passive: true });
 
 /** First row or gap below the sticky header, and its distance from the top of the scroll area. */
 function topVisible() {
@@ -91,7 +106,11 @@ let columns = 3;
 function render(list, expanded) {
 	const head = ['Address', ...(list.labels ? ['Label'] : []), 'Bytes', 'Content'];
 	const tr = el('tr');
-	head.forEach(h => tr.append(el('th', '', h)));
+	head.forEach(h => tr.append(el('th', 'col-' + h.toLowerCase(), h)));
+	// fixed table layout (fast with many rows): the widths come from the content, as an automatic layout would size them
+	const table = thead.parentElement;
+	table.style.setProperty('--bytes', String(Math.max(5, 3 * list.width - 1)));
+	table.style.setProperty('--label', String(list.rows.reduce((n, r) => Math.max(n, r.labels ? r.labels.join(', ').length : 0), 5)));
 	thead.replaceChildren(tr);
 	columns = head.length;
 	const full = td => { td.colSpan = head.length; return td; };
@@ -164,7 +183,11 @@ window.addEventListener('message', e => {
 	} else if (keep) {
 		const tr = rowAt(keep.addr);
 		if (tr) { wrap.scrollTop = tr.offsetTop - keep.offset; }
+	} else if (restoreTop !== undefined) {
+		const tr = rowAt(restoreTop);
+		if (tr) { wrap.scrollTop = tr.offsetTop - thead.offsetHeight; }
 	}
+	if (list.rows.length) { restoreTop = undefined; }
 });
 
-vscode.postMessage({ command: 'ready' });
+vscode.postMessage({ command: 'ready', top: restoreTop });

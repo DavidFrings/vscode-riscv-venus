@@ -188,12 +188,14 @@ suite('Memory list', () => {
       let calls = 0;
       const src = { ...fakeSource({}, regs, segments), loadWord: () => { calls++; return 0; } };
       const m = buildMemoryList(src, opts);
-      const bound = 1048576 * 4 + 8193 * m.rows.length;
+      // MAX_SCAN = 262144 words per segment (memoryModel.ts), plus the listed rows
+      const bound = 262144 * 4 + 8193 * m.rows.length;
       assert.ok(calls <= bound, `${name}: ${calls} loadWord calls > ${bound}`);
       assertDescending(m);
       if (name.startsWith('64 MB')) {
         const rest = m.rows.filter(isGap).filter(g => g.unscanned);
-        assert.deepStrictEqual(rest, [{ gapFrom: 0x10008000, gapTo: 0x10008000 + 0x4000000 - 0x400000 - 1, segment: 'heap', unscanned: true }]);
+        assert.deepStrictEqual(rest, [{ gapFrom: 0x10008000, gapTo: 0x10008000 + 0x4000000 - 0x100000 - 1, segment: 'heap', unscanned: true }]);
+        assert.strictEqual(m.rows.filter(isGap).filter(g => g.segment === 'heap' && !g.unscanned).length, 1, 'the scanned zero part is one gap');
       }
     }
   });
@@ -202,7 +204,8 @@ suite('Memory list', () => {
     const src = { ...fakeSource({}, {}, { ...seg, dataEnd: 0x10100000, heapBegin: 0x10100000, heapEnd: 0x10100000 }), loadWord: () => 1 };
     const m = buildMemoryList(src, opts);
     assert.ok(m.truncated);
-    assert.ok(m.rows.length <= 20000);
+    // past the cap only headings, gaps and always-shown rows follow
+    assert.ok(m.rows.length <= 20010, String(m.rows.length));
   });
 
   test('changed compares the containing word with the last stop, seen records the listed words', () => {
@@ -234,14 +237,34 @@ suite('Memory list', () => {
     assertDescending(m);
   });
 
-  test('no heading is left without an item at the 20,000 cap', () => {
-    // stack heading + 4 rows, free gap, data heading + 19,991 rows, free gap: the text heading would be item 20,000
-    const dataEnd = 0x10000000 + 19991 * 4;
-    const src = { ...fakeSource({}, {}, { ...seg, dataEnd, heapBegin: dataEnd, heapEnd: dataEnd }), loadWord: () => 1 };
-    const m = buildMemoryList(src, opts);
+  test('after the 20,000 cap headings, sp, labels and jump targets are still listed', () => {
+    // a full stack of nonzero words down to sp fills the list on its own
+    const src = { ...fakeSource({}, { sp: 0x7ff00000 }), loadWord: () => 1 };
+    let calls = 0;
+    const counted = { ...src, loadWord: () => { calls++; return 1; } };
+    const m = buildMemoryList(counted, { ...opts, unfolded: [unfoldAround(8, 4)] });
     assert.ok(m.truncated);
-    assert.strictEqual(m.rows.length, 19999);
-    assert.ok(!('heading' in m.rows[m.rows.length - 1]));
+    assertDescending(m);
+    assert.ok(m.rows.length <= 20000 + 100, String(m.rows.length));
+    assert.ok(rowsOf(m).some(r => r.sp && r.addr === 0x7ff00000), 'sp row');
+    assert.ok(rowsOf(m).some(r => r.addr === 0x10000000 && r.labels.includes('msg')), 'label row');
+    assert.ok(rowsOf(m).some(r => r.addr === 8), 'jump target in text');
+    assert.deepStrictEqual(m.rows.filter(r => 'heading' in r).map(r => (r as { heading: string }).heading), ['stack', 'data', 'text']);
+    m.rows.forEach((r, i) => { if ('heading' in r) { assert.ok(m.rows[i + 1] && !('heading' in m.rows[i + 1]), `heading ${i} has an item`); } });
+    assert.ok(calls < 20000 + 1000, `${calls} loadWord calls after the cap`);
+  });
+
+  test('one zero gap per run at every width, however long the run', () => {
+    // the default data tail: the zero bytes after the 7 up to the heap
+    for (const width of [1, 2, 4] as const) {
+      const m = buildMemoryList(fakeSource({ 0x10000000: 7 }), { ...opts, width });
+      assert.deepStrictEqual(m.rows.filter(isGap).filter(g => g.segment === 'data'), [{ gapFrom: 0x10000000 + width, gapTo: 0x10007fff, segment: 'data' }], `width ${width}`);
+    }
+    // a 1 MB .space: one gap, not 32 stacked ones
+    const big = { ...seg, dataEnd: 0x10100004, heapBegin: 0x10100004, heapEnd: 0x10100004 };
+    const m = buildMemoryList(fakeSource({ 0x10000000: 7 }, {}, big), { ...opts, width: 1 });
+    assert.strictEqual(m.rows.filter(isGap).filter(g => g.segment === 'data' && !g.unscanned).length, 1);
+    assertDescending(m);
   });
 
   test('other widths are rejected', () => {

@@ -329,6 +329,87 @@ suite('Memory view without a program', () => {
   });
 });
 
+suite('Memory view with a stub program', () => {
+  // A stub driver with a 16 byte program; loadWord counts its calls so the work per message can be checked.
+  const simPath = require.resolve('../../runtime/riscvSimulator');
+  const uiPath = require.resolve('../../memoryui/memoryUI');
+  const saved = { sim: require.cache[simPath], ui: require.cache[uiPath] };
+  let memoryUi: typeof import('../../memoryui/memoryUI').MemoryUI;
+  let loads = 0;
+
+  suiteSetup(() => {
+    delete require.cache[uiPath];
+    require.cache[simPath] = { id: simPath, filename: simPath, loaded: true, exports: {
+      driver: {
+        sim: { linkedProgram: { prog: { textSize: 16, dataSize: 4 } }, getPC: () => 0, getHeapEnd: () => 0x10008000 },
+        getInstructions: () => [], getRegister: (id: number) => (id === 2 ? 0x7ffffff0 : 0),
+        loadWord: (a: number) => { loads++; return a < 16 || a === 0x10000000 ? 0x13 : 0; },
+      },
+      venus_main: { venusbackend: { riscv: { MemorySegments: { TEXT_BEGIN: 0, STATIC_BEGIN: 0x10000000, HEAP_BEGIN: 0x10008000, STACK_BEGIN: 0x7ffffff0 } } } },
+    } } as any;
+    memoryUi = require('../../memoryui/memoryUI').MemoryUI;
+  });
+
+  suiteTeardown(() => {
+    for (const [p, e] of [[simPath, saved.sim], [uiPath, saved.ui]] as const) {
+      if (e) { require.cache[p] = e; } else { delete require.cache[p]; }
+    }
+  });
+
+  let handler: (m: any) => void;
+  let posted: any[];
+  let orig: typeof vscode.window.createWebviewPanel;
+  const send = (msg: any) => {
+    posted.length = 0;
+    handler(msg);
+    assert.strictEqual(posted[posted.length - 1].command, 'loadState');
+    return posted[posted.length - 1];
+  };
+
+  setup(() => {
+    posted = [];
+    orig = vscode.window.createWebviewPanel;
+    (vscode.window as any).createWebviewPanel = () => ({
+      visible: true,
+      webview: {
+        html: '', cspSource: 'vscode-resource:', asWebviewUri: (u: vscode.Uri) => u,
+        postMessage: (m: any) => { posted.push(m); return Promise.resolve(true); },
+        onDidReceiveMessage: (h: (m: any) => void) => { handler = h; return { dispose() { } }; },
+      },
+      onDidDispose: () => ({ dispose() { } }),
+      onDidChangeViewState: () => ({ dispose() { } }),
+      reveal() { },
+      dispose() { },
+    });
+    memoryUi.instance = undefined;
+    memoryUi.createNewInstance(root).show();
+  });
+
+  teardown(() => {
+    memoryUi.instance?.dispose();
+    (vscode.window as any).createWebviewPanel = orig;
+  });
+
+  test('a goto into a gap builds the list once', () => {
+    send({ command: 'ready' });
+    loads = 0;
+    send({ command: 'labels', on: false });
+    const one = loads;
+    loads = 0;
+    const far = send({ command: 'goto', text: '0x40000000' });
+    assert.strictEqual(far.scrollTo, 0x40000000);
+    assert.ok(far.list.rows.some((r: any) => r.addr === 0x40000000));
+    // one build plus the 50 unfolded rows, not two builds
+    assert.ok(loads <= one + 50, `goto read ${loads} words, one build reads ${one}`);
+  });
+
+  test('ready scrolls to the last jump, unless the reloaded page restores its own top row', () => {
+    send({ command: 'goto', text: '0x10000000' });
+    assert.strictEqual(send({ command: 'ready' }).scrollTo, 0x10000000, 'a fresh page');
+    assert.strictEqual(send({ command: 'ready', top: 0x7ffffff0 }).scrollTo, undefined, 'a reloaded page keeps its position');
+  });
+});
+
 suite('Memory UI address handling (classic view)', () => {
   // The real simulator would start its own driver load in this test process; a stub memory is enough here.
   const layout = () => vscode.workspace.getConfiguration('riscv-venus').inspect('memoryView.layout')?.globalValue;
