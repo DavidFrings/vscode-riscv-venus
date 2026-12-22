@@ -188,19 +188,24 @@ function setVariableFormat(format: string) {
 	return cfg.update('variableFormat', format, target);
 }
 
-/** Status bar item with the register format, shown while a Venus debug session exists; a click cycles the format. */
+/** Status bar items shown while a Venus debug session exists: the register format (a click cycles it) and a button for the Memory view. */
 function registerFormatStatusBar(context: vscode.ExtensionContext) {
 	const item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left);
+	const memory = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left);
+	memory.name = 'Venus Memory';
+	memory.command = 'riscv-venus.openMemory';
+	memory.text = '$(database) Memory';
+	memory.tooltip = 'Open the Memory view';
 	item.name = 'Venus Register Format';
 	item.command = 'riscv-venus.cycleVariableFormat';
 	item.tooltip = 'Register format (click to change)';
 	const sessions = new Set<string>();
 	const update = () => {
 		const format = String(vscode.workspace.getConfiguration('riscv-venus').get('variableFormat'));
-		item.text = `$(symbol-numeric) ${REGISTER_FORMAT_LABELS[format] ?? format}`;
-		if (sessions.size) { item.show(); } else { item.hide(); }
+		item.text = `$(symbol-keyword) ${REGISTER_FORMAT_LABELS[format] ?? format}`;
+		for (const i of [item, memory]) { if (sessions.size) { i.show(); } else { i.hide(); } }
 	};
-	context.subscriptions.push(item,
+	context.subscriptions.push(item, memory,
 		vscode.debug.onDidStartDebugSession(s => { if (s.type === 'venus') { sessions.add(s.id); update(); } }),
 		vscode.debug.onDidTerminateDebugSession(s => { sessions.delete(s.id); update(); }),
 		vscode.workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration('riscv-venus.variableFormat')) { update(); } }));

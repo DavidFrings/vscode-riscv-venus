@@ -1,4 +1,5 @@
 ## Unreleased
+* Status bar: a Memory button opens the Memory view while debugging; the register format uses the symbol-keyword icon
 * Register format: ASCII shows bytes outside 0x20..0x7E as `.`
 * Register format: new Unsigned format, switch it in the status bar or the Variables context menu; changing it no longer pauses the program. Editing a register reads the input in the current format: in Hex `41` is 0x41 (enter `-1` as `-0x1` or switch to Dec); `0x…` works in every format
 * Memory view: edit memory by double-clicking a Value or Bytes cell while paused (text segment read-only); the debugger supports readMemory/writeMemory, registers open in "View Binary Data"

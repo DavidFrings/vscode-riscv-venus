@@ -95,7 +95,8 @@ There is also Support for the VSCode-Inherent [launch.json](https://go.microsoft
 ### View memory
 
 You can view the memory contents by opening the memory view with `CTRL+P` and
-"Venus: Open Memory".
+"Venus: Open Memory", or with the "Memory" button in the status bar while
+debugging.
 
 ![Memory View](docs/memory.gif "Memory View")
 
