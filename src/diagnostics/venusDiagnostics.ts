@@ -68,25 +68,68 @@ function lint(text: string): Problem[] {
 	}
 }
 
+// Venus stops after the first failing pass (pass one, then pass two), so errors of later passes need another round.
+const MAX_ROUNDS = 50;
+const MAX_ERRORS = 50;
+
+/**
+ * Collects every error: after each failing round the lines with errors are blanked (keeping their label
+ * definitions, so later uses still resolve) and the text is assembled again, until it is clean or a cap is hit.
+ */
 function assembleAndLink(text: string): Problem[] {
 	const vb = simulator.venus_main.venusbackend;
-	const out = vb.assembler.Assembler.assemble_6hosri$(text);
+	const lines = text.split('\n');
+	const touched = new Set<number>();
 	const problems: Problem[] = [];
-	for (const e of out.errors.toArray()) { problems.push({ line: e.line ?? -1, message: e.message ?? '', isError: true }); }
-	for (const w of out.warnings.toArray()) { problems.push({ line: w.line ?? -1, message: w.message ?? '', isError: false }); }
-	if (out.errors.isEmpty() && !/^\s*\.import\b/m.test(text)) {
-		try {
-			vb.linker.Linker.link_lpgfe$(new vb.linker.ProgramAndLibraries(kotlin.kotlin.collections.listOf_mh5how$(out.prog), simulator.driver.VFS));
-		} catch (e: any) {
-			if (!(e instanceof vb.assembler.AssemblerError)) { throw e; }
-			const label = /label (\S+) used but not defined/.exec(String(e.message))?.[1];
-			const lines = label ? linesUsing(text, label) : [];
-			for (const line of lines.length ? lines : [e.dbg?.lineNo ?? -1]) {
-				problems.push({ line, message: label ? `label ${label} used but not defined` : String(e.message), isError: true });
+	let warnings: Problem[] = []; // of the last round that assembled
+	/** Blanks 1-based line n; false if there is nothing left to remove (no progress possible). */
+	const blank = (n: number): boolean => {
+		const old = lines[n - 1];
+		if (old === undefined || old.trim() === '') { return false; }
+		const labels = /^\s*(?:[\w.$]+:\s*)*/.exec(old)![0];
+		lines[n - 1] = touched.has(n) || labels === old ? '' : labels;
+		touched.add(n);
+		return true;
+	};
+	const checkLabels = !/^\s*\.import\b/m.test(text);
+	for (let round = 0; round < MAX_ROUNDS && problems.length < MAX_ERRORS; round++) {
+		const out = vb.assembler.Assembler.assemble_6hosri$(lines.join('\n'));
+		const errors = out.errors.toArray();
+		if (errors.length > 0) {
+			let progress = false;
+			for (const e of errors) {
+				problems.push({ line: e.line ?? -1, message: e.message ?? '', isError: true });
+				progress = blank(e.line ?? -1) || progress;
+			}
+			if (!progress) { break; }
+			continue;
+		}
+		warnings = out.warnings.toArray().map((w: any) => ({ line: w.line ?? -1, message: w.message ?? '', isError: false }));
+		if (!checkLabels) { break; }
+		// what the linker would report one at a time: every used label the (single) program does not define
+		const defined = new Set<string>(out.prog.labels.keys.toArray());
+		const undefinedLabels = new Map<string, number>();
+		for (const r of [...out.prog.relocationTable.toArray(), ...out.prog.dataRelocationTable.toArray()]) {
+			if (r.label !== '' && !defined.has(r.label) && !undefinedLabels.has(r.label)) { undefinedLabels.set(r.label, r.dbg?.lineNo ?? -1); }
+		}
+		const assembled = lines.join('\n');
+		for (const [label, fallback] of undefinedLabels) {
+			const used = linesUsing(assembled, label);
+			for (const line of used.length ? used : [fallback]) {
+				problems.push({ line, message: `label ${label} used but not defined`, isError: true });
 			}
 		}
+		if (undefinedLabels.size === 0) {
+			try {
+				vb.linker.Linker.link_lpgfe$(new vb.linker.ProgramAndLibraries(kotlin.kotlin.collections.listOf_mh5how$(out.prog), simulator.driver.VFS));
+			} catch (e: any) {
+				if (!(e instanceof vb.assembler.AssemblerError)) { throw e; }
+				problems.push({ line: e.dbg?.lineNo ?? -1, message: String(e.message), isError: true });
+			}
+		}
+		break;
 	}
-	return problems;
+	return problems.slice(0, MAX_ERRORS).concat(warnings);
 }
 
 /** Shows Venus assembler and linker errors of open RISC-V documents as diagnostics while you type. */
