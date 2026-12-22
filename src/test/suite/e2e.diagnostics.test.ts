@@ -142,6 +142,31 @@ suite('Diagnostics', () => {
 		assert.strictEqual(d.message, 'instruction with name addd not found');
 	});
 
+	test('every error is reported, not just the first', async () => {
+		const doc = await open('.data\nmsg: .asciz "Hi!\\n"\n.text\nmain:\n    la a0, msg\n    jal x0, ende\n    fadd.s f0, f1, f2\n    addd a0, a0, a0\n');
+		const d = await diagnostics(doc.uri, x => x.length === 4);
+		assert.deepStrictEqual(d.map(x => [x.range.start.line, x.message]).sort(), [
+			[1, 'unknown assembler directive .asciz'],
+			[5, 'label ende used but not defined'],
+			[6, 'fadd.s: Not supported by Venus (RV32IM)'],
+			[7, 'instruction with name addd not found'],
+		]);
+	});
+
+	test('a duplicate label is reported once', async () => {
+		const doc = await open('main:\n  li a0, 1\nmain: addi a0, a0, 1\n  ecall\n');
+		await diagnostics(doc.uri, x => x.length > 0);
+		await sleep(SETTLE_MS);
+		const d = vscode.languages.getDiagnostics(doc.uri);
+		assert.deepStrictEqual(d.map(x => [x.range.start.line, x.message]), [[2, 'label main defined twice']]);
+	});
+
+	test('many bad lines stop at the cap', async () => {
+		const doc = await open('main:\n' + '  foo x1\n'.repeat(60));
+		const d = await diagnostics(doc.uri, x => x.length > 0);
+		assert.strictEqual(d.length, 50);
+	});
+
 	test('error on line 5 is reported on line 5', async () => {
 		const d = await single('main:\n  li a0, 1\n  li a1, 2\n  add a2, a0, a1\n  sub a3, a0\n  ecall\n');
 		assert.strictEqual(d.range.start.line, 4);
