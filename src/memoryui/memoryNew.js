@@ -8,19 +8,11 @@ const SEGMENT_TITLES = { text: 'Text', data: 'Data', heap: 'Heap \u2191', stack:
 const hex = (n, digits = 8) => (n >>> 0).toString(16).toUpperCase().padStart(digits, '0');
 const printable = b => b >= 0x20 && b <= 0x7e;
 
-/** Content of a row: the unsigned value and, if different, the signed one; outside text also the characters if the
-    row looks like text (a single printable byte, or at least two printable bytes and nothing else but zero or whitespace). */
-function content(bytes, segment) {
-	const unsigned = bytes.reduceRight((v, b) => v * 256 + b, 0);
-	const bits = 8 * bytes.length;
-	const signed = unsigned >= 2 ** (bits - 1) ? unsigned - 2 ** bits : unsigned;
-	const number = signed === unsigned ? String(unsigned) : `${unsigned} (${signed})`;
-	if (segment === 'text') { return number; }
-	const shown = bytes.filter(printable).length;
-	if (bytes.length === 1) { return shown ? `${number} '${String.fromCharCode(bytes[0])}'` : number; }
-	const texty = shown >= 2 && bytes.every(b => printable(b) || b === 0 || b === 9 || b === 10 || b === 13);
-	return texty ? `${number} "${bytes.map(b => printable(b) ? String.fromCharCode(b) : '\u00b7').join('')}"` : number;
-}
+/** Value of a row: the unsigned number of its bytes, little-endian. */
+const value = bytes => String(bytes.reduceRight((v, b) => v * 256 + b, 0));
+
+/** ASCII column like hexdump -C: printable characters as themselves, everything else a dot. */
+const ascii = bytes => bytes.map(b => printable(b) ? String.fromCharCode(b) : '.').join('');
 
 const el = (tag, cls, text) => {
 	const e = document.createElement(tag);
@@ -104,12 +96,13 @@ function gapRow(from, to, segment, kind) {
 let columns = 3;
 
 function render(list, expanded) {
-	const head = ['Address', ...(list.labels ? ['Label'] : []), 'Bytes', 'Content'];
+	const head = ['Address', ...(list.labels ? ['Label'] : []), 'Bytes', 'Value', 'ASCII'];
 	const tr = el('tr');
 	head.forEach(h => tr.append(el('th', 'col-' + h.toLowerCase(), h)));
 	// fixed table layout (fast with many rows): the widths come from the content, as an automatic layout would size them
 	const table = thead.parentElement;
 	table.style.setProperty('--bytes', String(Math.max(5, 3 * list.width - 1)));
+	table.style.setProperty('--value', String(Math.max(5, String(2 ** (8 * list.width) - 1).length)));
 	table.style.setProperty('--label', String(list.rows.reduce((n, r) => Math.max(n, r.labels ? r.labels.join(', ').length : 0), 5)));
 	thead.replaceChildren(tr);
 	columns = head.length;
@@ -138,8 +131,14 @@ function render(list, expanded) {
 			row.append(addr);
 			if (list.labels) { row.append(el('td', 'label', r.labels.join(', '))); }
 			const zero = r.bytes.every(b => b === 0) ? ' zero' : '';
-			row.append(el('td', 'bytes' + zero, r.bytes.map(b => hex(b, 2)).join(' ')),
-				r.disasm !== undefined ? el('td', 'disasm', r.disasm) : el('td', 'content' + zero, content(r.bytes, r.segment)));
+			row.append(el('td', 'bytes' + zero, r.bytes.map(b => hex(b, 2)).join(' ')));
+			if (r.disasm !== undefined) {
+				const d = el('td', 'disasm', r.disasm);
+				d.colSpan = 2;
+				row.append(d);
+			} else {
+				row.append(el('td', 'value' + zero, value(r.bytes)), el('td', 'ascii' + zero, ascii(r.bytes)));
+			}
 			if (open) {
 				const hide = el('button', 'hide', 'hide');
 				hide.type = 'button';

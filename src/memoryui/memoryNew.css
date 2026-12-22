@@ -125,10 +125,11 @@ th, td {
 	white-space: nowrap;
 }
 
-/* content widths in characters of the editor font (lengths set by the script; the padding comes on top); Content takes the rest */
+/* content widths in characters of the editor font (lengths set by the script; the padding comes on top); ASCII takes the rest (a disassembly spans Value and ASCII) */
 th.col-address { width: calc(10ch + 44px); }
 th.col-label { width: calc(var(--label) * 1ch); }
 th.col-bytes { width: calc(var(--bytes) * 1ch); }
+th.col-value { width: calc(var(--value) * 1ch); }
 td { overflow: hidden; text-overflow: ellipsis; }
 td.addr { text-overflow: clip; }
 
@@ -217,7 +218,10 @@ tr.flash { animation: flash 1.2s ease-out; }
 .addr { color: var(--vscode-debugTokenExpression-name); }
 .label { color: var(--vscode-symbolIcon-functionForeground); }
 .disasm { color: var(--vscode-debugTokenExpression-value); }
-.content { color: var(--vscode-debugTokenExpression-string); }
+.value { color: var(--vscode-debugTokenExpression-string); }
+.ascii { color: var(--vscode-debugTokenExpression-string); }
+/* numbers line up on the right, digits of equal width */
+th.col-value, td.value { text-align: right; font-variant-numeric: tabular-nums; }
 .zero { color: var(--vscode-disabledForeground); }
 
 .sp {

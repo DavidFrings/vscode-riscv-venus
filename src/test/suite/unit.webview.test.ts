@@ -88,21 +88,19 @@ suite('Unit: webview', () => {
     await vscode.commands.executeCommand('workbench.action.closeAllEditors');
   });
 
-  test('memory content column: always the number, text only for text-like rows', () => {
+  test('memory value and ASCII columns: unsigned number and hexdump -C characters', () => {
     const js = fs.readFileSync(path.join(root, 'src/memoryui/memoryNew.js'), 'utf8');
     const pick = (name: string) => js.match(new RegExp(`const ${name} = .*`))![0];
-    const body = js.match(/function content[\s\S]*?\r?\n}\r?\n/)![0];
-    const content = new Function(`${pick('printable')}\n${body}; return content;`)();
-    assert.strictEqual(content([0x48, 0x69, 0x21, 0x0a], 'data'), '169961800 "Hi!\u00b7"');
-    assert.strictEqual(content([0x41, 0, 0, 0], 'data'), '65', '.word 65 is a number, not "A"');
-    assert.strictEqual(content([0x48, 0x69, 0x21, 0x0a], 'text'), '169961800', 'no text in the text segment');
-    assert.strictEqual(content([0, 0, 0, 0], 'stack'), '0');
-    assert.strictEqual(content([0xff, 0xff, 0xff, 0xff], 'stack'), '4294967295 (-1)');
-    assert.strictEqual(content([0xfe, 0xff], 'heap'), '65534 (-2)');
-    assert.strictEqual(content([0x48, 0x69], 'data'), '26952 "Hi"');
-    assert.strictEqual(content([0x41], 'data'), "65 'A'");
-    assert.strictEqual(content([0x80], 'data'), '128 (-128)');
-    assert.strictEqual(content([0x0a], 'data'), '10');
+    const { value, ascii } = new Function(`${pick('printable')}\n${pick('value')}\n${pick('ascii')}; return { value, ascii };`)();
+    assert.strictEqual(value([0x48, 0x69, 0x21, 0x0a]), '169961800');
+    assert.strictEqual(ascii([0x48, 0x69, 0x21, 0x0a]), 'Hi!.');
+    assert.strictEqual(value([0x41, 0, 0, 0]), '65', '.word 65 is a number');
+    assert.strictEqual(ascii([0x41, 0, 0, 0]), 'A...');
+    assert.strictEqual(value([0xff, 0xff, 0xff, 0xff]), '4294967295', 'no signed suffix');
+    assert.strictEqual(ascii([0xff, 0xff, 0xff, 0xff]), '....');
+    assert.strictEqual(value([0xfe, 0xff]), '65534');
+    assert.strictEqual(ascii([0x41]), 'A');
+    assert.strictEqual(value([0x80]), '128');
   });
 
   test('extra template values are substituted', () => {
