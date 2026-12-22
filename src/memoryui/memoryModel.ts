@@ -73,6 +73,22 @@ export function parseAddress(text: string, regs: Record<string, number>, labels:
 	return { addr: value };
 }
 
+/** Segment bounds as the views show them, from the simulator's segments and sp. */
+function layout(src: MemorySource) {
+	const s = src.segments;
+	const sp = (src.regs.sp ?? s.stackBegin) >>> 0;
+	// an sp outside [heap end, 0x80000000) (sp = 0, sp moved into .data) does not stretch the stack down to it
+	const stackLow = sp >= s.heapEnd && sp < 0x80000000 ? Math.min(sp, s.stackBegin) : s.stackBegin;
+	// `.data_start` can move the data above the heap; below the heap the data segment reaches up to it
+	const dataEnd = s.dataBegin < s.heapBegin ? Math.max(s.dataEnd, s.heapBegin) : s.dataEnd;
+	const segmentOf = (a: number): Segment =>
+		a >= s.textBegin && a < s.textEnd ? 'text'
+			: a >= s.dataBegin && a < dataEnd ? 'data'
+				: a >= s.heapBegin && a < s.heapEnd ? 'heap'
+					: a >= stackLow && a < 0x80000000 ? 'stack' : 'free';
+	return { sp, stackLow, dataEnd, segmentOf, bounds: [s.textBegin, s.textEnd, s.dataBegin, dataEnd, s.heapBegin, s.heapEnd, stackLow] };
+}
+
 /**
  * Rows from `view.anchor` in display order: `desc` walks down (anchor row on top), `asc` walks up.
  * `sp` and `pc` always mark their row; other registers (not `zero`) only if they point into data, heap or stack,
@@ -85,17 +101,7 @@ export function buildMemoryModel(src: MemorySource, view: MemoryView, prev?: Map
 	const step = view.order === 'desc' ? -size : size;
 	const rowOf = (a: number) => a - (a % size);
 	const s = src.segments;
-	const sp = (src.regs.sp ?? s.stackBegin) >>> 0;
-	// an sp outside [heap end, 0x80000000) (sp = 0, sp moved into .data) does not stretch the stack down to it
-	const stackLow = sp >= s.heapEnd && sp < 0x80000000 ? Math.min(sp, s.stackBegin) : s.stackBegin;
-	// `.data_start` can move the data above the heap; below the heap the data segment reaches up to it
-	const dataEnd = s.dataBegin < s.heapBegin ? Math.max(s.dataEnd, s.heapBegin) : s.dataEnd;
-
-	const segmentOf = (a: number): Segment =>
-		a >= s.textBegin && a < s.textEnd ? 'text'
-			: a >= s.dataBegin && a < dataEnd ? 'data'
-				: a >= s.heapBegin && a < s.heapEnd ? 'heap'
-					: a >= stackLow && a < 0x80000000 ? 'stack' : 'free';
+	const { sp, stackLow, dataEnd, segmentOf } = layout(src);
 
 	const mark = (map: Map<number, string[]>, addr: number, name: string) => {
 		const r = rowOf(addr >>> 0);
@@ -170,6 +176,144 @@ export function buildMemoryModel(src: MemorySource, view: MemoryView, prev?: Map
 		mode: view.mode,
 		followSp: !!view.followSp,
 	};
+}
+
+export interface MemoryListOptions { width: 1 | 2 | 4; labels: boolean; unfolded: Array<{ from: number; to: number }>; }
+
+export interface ListRow { addr: number; bytes: number[]; segment: Segment; labels: string[]; sp: boolean; changed: boolean; disasm?: string; }
+
+/** Folded run of empty rows; `gapTo` is the last byte (inclusive). `unscanned`: past the per-segment scan limit, not read. */
+export interface ListGap { gapFrom: number; gapTo: number; segment: Segment; unscanned?: boolean; }
+
+export interface MemoryList {
+	segments: Segments & { sp: number };
+	rows: (ListRow | ListGap | { heading: Segment })[];
+	width: 1 | 2 | 4;
+	labels: boolean;
+	truncated?: boolean;
+}
+
+/** First address not listed. */
+const LIST_END = 0x80000000;
+/** Most words of one segment read per list; the rest is an unscanned gap. */
+const MAX_SCAN = 1048576;
+const MAX_ITEMS = 20000;
+const UNFOLD_ROWS = 50;
+
+/**
+ * The whole list from below 0x80000000 down to 0x0. A heading starts each segment. Four or more empty rows (free
+ * space, or zero in data, heap and stack, not sp, no shown label) fold into one gap unless inside `opts.unfolded`.
+ * Free space and the unscanned rest of a segment are never read, only the unfolded rows in them.
+ * `prev` holds the word values of the last stop; `seen` receives every word of a listed row.
+ */
+export function buildMemoryList(src: MemorySource, opts: MemoryListOptions, prev?: Map<number, number>, seen?: Map<number, number>): MemoryList {
+	const w = opts.width;
+	if (w !== 1 && w !== 2 && w !== 4) { throw new RangeError(`Invalid row width: ${w}`); }
+	const { sp, segmentOf, bounds } = layout(src);
+	const rowOf = (a: number) => a - (a % w);
+
+	// rows that never fold: sp and, when shown, labels
+	const stops = new Set<number>(sp < LIST_END ? [rowOf(sp)] : []);
+	const labelsAt = new Map<number, string[]>();
+	if (opts.labels) {
+		for (const [name, addr] of Object.entries(src.labels)) {
+			const r = rowOf(addr >>> 0);
+			labelsAt.set(r, [...(labelsAt.get(r) ?? []), name]);
+			stops.add(r);
+		}
+	}
+	const unfolded = opts.unfolded.map(i => ({ from: Math.max(0, i.from), to: Math.min(LIST_END - 1, i.to) })).filter(i => i.from <= i.to);
+	const shown = (a: number) => stops.has(a) || unfolded.some(i => a <= i.to && a + w - 1 >= i.from);
+	/** Highest shown row in [lo, a], or -1. */
+	const nextShown = (a: number, lo: number) => {
+		let best = -1;
+		for (const i of unfolded) {
+			const r = Math.min(rowOf(i.to), a);
+			if (r >= lo && r + w - 1 >= i.from) { best = Math.max(best, r); }
+		}
+		for (const r of stops) { if (r >= lo && r <= a) { best = Math.max(best, r); } }
+		return best;
+	};
+
+	let cachedAt = -1;
+	let cachedWord = 0;
+	// at width 1 and 2 consecutive rows share a word: read it once
+	const wordAt = (at: number) => {
+		if (at !== cachedAt) { cachedAt = at; cachedWord = src.loadWord(at) >>> 0; }
+		return cachedWord;
+	};
+	const bytesAt = (a: number) => {
+		const word = wordAt(a - (a % 4));
+		return Array.from({ length: w }, (_, i) => (word >>> (8 * ((a % 4) + i))) & 0xff);
+	};
+	const row = (a: number, segment: Segment): ListRow => {
+		const at = a - (a % 4);
+		const word = wordAt(at);
+		seen?.set(at, word);
+		const p = prev?.get(at);
+		const r: ListRow = { addr: a, bytes: bytesAt(a), segment, labels: labelsAt.get(a) ?? [], sp: sp >= a && sp < a + w, changed: p !== undefined && (p >>> 0) !== word };
+		if (segment === 'text' && w === 4) { r.disasm = src.disasm(a); }
+		return r;
+	};
+
+	// pieces [lo, hi) of one segment, top first; a row belongs to the segment of its first byte
+	const edges = [...new Set([0, LIST_END, ...bounds.filter(b => b > 0 && b < LIST_END).map(b => rowOf(b + w - 1))])].sort((x, y) => y - x);
+	const pieces: { lo: number; hi: number; segment: Segment }[] = [];
+	for (let i = 1; i < edges.length; i++) {
+		const segment = segmentOf(edges[i]);
+		const last = pieces[pieces.length - 1];
+		if (last?.segment === segment) { last.lo = edges[i]; } else { pieces.push({ lo: edges[i], hi: edges[i - 1], segment }); }
+	}
+
+	const rows: MemoryList['rows'] = [];
+	let truncated = false;
+	walk: for (const { lo, hi, segment } of pieces) {
+		if (segment !== 'free') { rows.push({ heading: segment }); }
+		let a = hi - w;
+		while (a >= lo) {
+			if (rows.length >= MAX_ITEMS) { truncated = true; break walk; }
+			const scanned = (x: number) => segment !== 'free' && hi - x <= 4 * MAX_SCAN;
+			if (!scanned(a)) {
+				const r = nextShown(a, lo);
+				const gapFrom = r < 0 ? lo : r + w;
+				if (a + w - gapFrom >= 4 * w) {
+					rows.push({ gapFrom, gapTo: a + w - 1, segment, ...(segment !== 'free' ? { unscanned: true } : {}) });
+					a = gapFrom - w;
+				} else {
+					rows.push(row(a, segment));
+					a -= w;
+				}
+				continue;
+			}
+			let b = a;
+			let run = 0;
+			while (segment !== 'text' && b >= lo && run < MAX_RUN && scanned(b) && !shown(b) && bytesAt(b).every(x => x === 0)) {
+				b -= w;
+				run++;
+			}
+			if (run >= 4) {
+				rows.push({ gapFrom: b + w, gapTo: a + w - 1, segment });
+				a = b;
+			} else {
+				rows.push(row(a, segment));
+				a -= w;
+			}
+		}
+	}
+
+	return { segments: { ...src.segments, sp }, rows, width: w, labels: opts.labels, ...(truncated ? { truncated } : {}) };
+}
+
+/** 50 rows centred on `addr`, aligned to `width`, inside [0, 0x7FFFFFFF]. */
+export function unfoldAround(addr: number, width: number): { from: number; to: number } {
+	const size = UNFOLD_ROWS * width;
+	const from = Math.min(Math.max(addr - (addr % width) - (UNFOLD_ROWS / 2) * width, 0), LIST_END - size);
+	return { from, to: from + size - 1 };
+}
+
+/** The top 50 rows of `gap`. */
+export function unfoldNext(gap: ListGap, width: number): { from: number; to: number } {
+	return { from: Math.max(gap.gapFrom, gap.gapTo + 1 - UNFOLD_ROWS * width), to: gap.gapTo };
 }
 
 interface Cached { sim: unknown; labels: Record<string, number>; disasm: Map<number, string>; }

@@ -1,5 +1,5 @@
 import * as assert from 'assert';
-import { buildMemoryModel, MemoryRow, MemorySource, parseAddress, programLabels } from '../../memoryui/memoryModel';
+import { buildMemoryList, buildMemoryModel, ListGap, ListRow, MemoryList, MemoryRow, MemorySource, parseAddress, programLabels, unfoldAround, unfoldNext } from '../../memoryui/memoryModel';
 
 suite('Memory address parser', () => {
   const regs = { zero: 0, sp: 0x7ffffff0, a0: 0x10000000 };
@@ -156,5 +156,184 @@ suite('Memory model', () => {
     assert.ok(isRow(row));
     assert.strictEqual(row.bytes.length, 16);
     assert.deepStrictEqual(row.bytes.slice(4, 8), [4, 3, 2, 1]);
+  });
+});
+
+suite('Memory list', () => {
+  const seg = { textBegin: 0, textEnd: 16, dataBegin: 0x10000000, dataEnd: 0x10000008, heapBegin: 0x10008000, heapEnd: 0x10008000, stackBegin: 0x7ffffff0 };
+  const opts = { width: 4 as const, labels: true, unfolded: [] as { from: number; to: number }[] };
+
+  function fakeSource(words: Record<number, number>, regs: Record<string, number> = {}, segments = seg): MemorySource {
+    return {
+      loadWord: a => words[a] ?? 0,
+      regs: { zero: 0, sp: 0x7ffffff4, gp: 0x10008000, ...regs },
+      pc: 0,
+      labels: { main: 0, msg: 0x10000000 },
+      segments,
+      disasm: a => (a < seg.textEnd ? `inst@${a}` : undefined),
+    };
+  }
+  const isRow = (r: MemoryList['rows'][number]): r is ListRow => 'addr' in r;
+  const isGap = (r: MemoryList['rows'][number]): r is ListGap => 'gapFrom' in r;
+  const rowsOf = (m: MemoryList) => m.rows.filter(isRow);
+  /** Lowest address of a row or gap; headings have none. */
+  const lowOf = (r: MemoryList['rows'][number]) => isRow(r) ? r.addr : isGap(r) ? r.gapFrom : undefined;
+  const assertDescending = (m: MemoryList) => {
+    const items = m.rows.filter(r => !('heading' in r));
+    for (let i = 1; i < items.length; i++) {
+      const top = isRow(items[i]) ? (items[i] as ListRow).addr + m.width - 1 : (items[i] as ListGap).gapTo;
+      assert.ok(top < lowOf(items[i - 1])!, `item ${i} at ${top.toString(16)} is not below ${lowOf(items[i - 1])!.toString(16)}`);
+    }
+  };
+
+  test('lists everything below 0x80000000 in descending order down to 0x0', () => {
+    const m = buildMemoryList(fakeSource({ 0x7ffffff8: 9, 0x10000000: 1 }), opts);
+    assertDescending(m);
+    const items = m.rows.filter(r => !('heading' in r));
+    assert.ok(isRow(items[0]) && items[0].addr < 0x80000000 && items[0].addr === 0x7ffffffc);
+    assert.strictEqual(lowOf(items[items.length - 1]), 0);
+    assert.ok(!m.truncated);
+  });
+
+  test('a heading comes before the first row of each segment, none for free space', () => {
+    const m = buildMemoryList(fakeSource({ 0x10000000: 1 }), opts);
+    const headings = m.rows.flatMap((r, i) => 'heading' in r ? [[r.heading, i] as const] : []);
+    assert.deepStrictEqual(headings.map(h => h[0]), ['stack', 'data', 'text']);
+    for (const [name, i] of headings) {
+      const next = m.rows[i + 1];
+      assert.ok(!('heading' in next) && next.segment === name, name);
+      const prev = m.rows[i - 1];
+      assert.ok(!prev || ('segment' in prev && prev.segment !== name), name);
+    }
+  });
+
+  test('width 1, 2 and 4 give rows of that many bytes, aligned to the width', () => {
+    const src = fakeSource({ 0x10000000: 0x64636261, 0x10000004: 0x01020304 });
+    for (const width of [1, 2, 4] as const) {
+      const rows = rowsOf(buildMemoryList(src, { ...opts, width }));
+      assert.ok(rows.length > 0);
+      for (const r of rows) {
+        assert.strictEqual(r.bytes.length, width, `${width}`);
+        assert.strictEqual(r.addr % width, 0, `${width}`);
+      }
+      const at = (a: number) => rows.find(r => r.addr === a)!;
+      if (width === 1) { assert.deepStrictEqual([0, 1, 2, 3].map(i => at(0x10000000 + i).bytes[0]), [0x61, 0x62, 0x63, 0x64]); }
+      if (width === 2) { assert.deepStrictEqual(at(0x10000002).bytes, [0x63, 0x64]); }
+    }
+    // an unaligned sp is in the row that contains it
+    const odd = rowsOf(buildMemoryList(fakeSource({}, { sp: 0x7ffffff5 }), { ...opts, width: 2 })).filter(r => r.sp);
+    assert.deepStrictEqual(odd.map(r => r.addr), [0x7ffffff4]);
+  });
+
+  test('disassembly only in text at width 4', () => {
+    const src = fakeSource({ 0x10000000: 1 });
+    const words = rowsOf(buildMemoryList(src, opts));
+    assert.ok(words.filter(r => r.segment === 'text').every(r => r.disasm === `inst@${r.addr}`));
+    assert.ok(words.filter(r => r.segment !== 'text').every(r => r.disasm === undefined));
+    for (const width of [1, 2] as const) {
+      assert.ok(rowsOf(buildMemoryList(src, { ...opts, width })).every(r => r.disasm === undefined), `${width}`);
+    }
+  });
+
+  test('labels are empty when the label column is off', () => {
+    const src = fakeSource({ 0x10000000: 1 });
+    assert.deepStrictEqual(rowsOf(buildMemoryList(src, opts)).find(r => r.addr === 0x10000000)!.labels, ['msg']);
+    assert.ok(rowsOf(buildMemoryList(src, { ...opts, labels: false })).every(r => r.labels.length === 0));
+  });
+
+  test('exactly one row is marked as sp and it contains sp', () => {
+    for (const sp of [0x7ffffff4, 0x7ffffff6, 0x10000100, 0x40000000, 0]) {
+      const marked = rowsOf(buildMemoryList(fakeSource({}, { sp }), opts)).filter(r => r.sp);
+      assert.strictEqual(marked.length, 1, sp.toString(16));
+      assert.ok(marked[0].addr <= sp && sp < marked[0].addr + 4, sp.toString(16));
+    }
+  });
+
+  test('zero runs in data are data gaps, the space up to the stack is free', () => {
+    const m = buildMemoryList(fakeSource({ 0x10000000: 7 }), opts);
+    const gaps = m.rows.filter(isGap);
+    assert.deepStrictEqual(gaps.find(g => g.segment === 'free' && g.gapTo === 0x7fffffef), { gapFrom: 0x10008000, gapTo: 0x7fffffef, segment: 'free' });
+    assert.deepStrictEqual(gaps.find(g => g.segment === 'data'), { gapFrom: 0x10000004, gapTo: 0x10007fff, segment: 'data' });
+  });
+
+  test('unfoldNext shows the top 50 rows of a gap, the rest stays one gap', () => {
+    const src = fakeSource({ 0x10000000: 7 });
+    const gap = buildMemoryList(src, opts).rows.filter(isGap).find(g => g.segment === 'data')!;
+    assert.deepStrictEqual(unfoldNext(gap, 4), { from: 0x10007fff - 199, to: 0x10007fff });
+    const m = buildMemoryList(src, { ...opts, unfolded: [unfoldNext(gap, 4)] });
+    assertDescending(m);
+    const rows = rowsOf(m).filter(r => r.segment === 'data' && r.addr > 0x10000000);
+    assert.strictEqual(rows.length, 50);
+    assert.strictEqual(rows[0].addr, 0x10007ffc);
+    assert.deepStrictEqual(m.rows.filter(isGap).filter(g => g.segment === 'data'), [{ gapFrom: 0x10000004, gapTo: 0x10007f37, segment: 'data' }]);
+  });
+
+  test('unfoldAround in the free gap shows 50 rows with a gap on each side', () => {
+    assert.deepStrictEqual(unfoldAround(0x40000000, 4), { from: 0x40000000 - 100, to: 0x40000000 + 99 });
+    assert.deepStrictEqual(unfoldAround(2, 4), { from: 0, to: 199 });
+    assert.deepStrictEqual(unfoldAround(0x7fffffff, 4), { from: 0x80000000 - 200, to: 0x7fffffff });
+    const m = buildMemoryList(fakeSource({}), { ...opts, unfolded: [unfoldAround(0x40000000, 4)] });
+    assertDescending(m);
+    const free = m.rows.filter(r => 'segment' in r && r.segment === 'free' && lowOf(r)! >= 0x10008000);
+    assert.strictEqual(free.filter(isRow).length, 50);
+    assert.deepStrictEqual(free.filter(isGap), [
+      { gapFrom: 0x40000064, gapTo: 0x7fffffef, segment: 'free' },
+      { gapFrom: 0x10008000, gapTo: 0x3fffff9b, segment: 'free' },
+    ]);
+    assert.ok(m.rows.length < 200, `${m.rows.length}`);
+  });
+
+  test('overlapping and duplicate intervals give no duplicate rows', () => {
+    const a = unfoldAround(0x40000000, 4);
+    const unfolded = [a, a, { from: a.from + 40, to: a.to + 400 }, { from: 0x10007f00, to: 0x10008100 }, { from: 0x7ffffff0, to: 0xffffffff }];
+    for (const width of [1, 2, 4] as const) {
+      const m = buildMemoryList(fakeSource({ 0x10000000: 7 }), { ...opts, width, unfolded });
+      assertDescending(m);
+      const addrs = rowsOf(m).map(r => r.addr);
+      assert.strictEqual(new Set(addrs).size, addrs.length);
+      assert.ok(addrs.every(x => x < 0x80000000));
+    }
+  });
+
+  test('the walk reads a bounded number of words, the unscanned rest is a gap', () => {
+    const cases: [string, Record<string, number>, typeof seg][] = [
+      ['sp = 0', { sp: 0 }, seg],
+      ['sp in .data', { sp: 0x10000100 }, seg],
+      ['64 MB zero heap', {}, { ...seg, heapEnd: 0x10008000 + 0x4000000 }],
+    ];
+    for (const [name, regs, segments] of cases) {
+      let calls = 0;
+      const src = { ...fakeSource({}, regs, segments), loadWord: () => { calls++; return 0; } };
+      const m = buildMemoryList(src, opts);
+      const bound = 1048576 * 4 + 8193 * m.rows.length;
+      assert.ok(calls <= bound, `${name}: ${calls} loadWord calls > ${bound}`);
+      assertDescending(m);
+      if (name.startsWith('64 MB')) {
+        const rest = m.rows.filter(isGap).filter(g => g.unscanned);
+        assert.deepStrictEqual(rest, [{ gapFrom: 0x10008000, gapTo: 0x10008000 + 0x4000000 - 0x400000 - 1, segment: 'heap', unscanned: true }]);
+      }
+    }
+  });
+
+  test('the list stops at 20,000 rows and says so', () => {
+    const src = { ...fakeSource({}, {}, { ...seg, dataEnd: 0x10100000, heapBegin: 0x10100000, heapEnd: 0x10100000 }), loadWord: () => 1 };
+    const m = buildMemoryList(src, opts);
+    assert.ok(m.truncated);
+    assert.ok(m.rows.length <= 20000);
+  });
+
+  test('changed compares the containing word with the last stop and seen records every word read', () => {
+    const src = fakeSource({ 0x10000000: 1, 0x10000004: 0x0201 });
+    const prev = new Map([[0x10000000, 1], [0x10000004, 3]]);
+    const seen = new Map<number, number>();
+    const rows = rowsOf(buildMemoryList(src, { ...opts, width: 1 }, prev, seen));
+    const at = (a: number) => rows.find(r => r.addr === a)!;
+    assert.deepStrictEqual([0x10000000, 0x10000004, 0x10000005].map(a => at(a).changed), [false, true, true]);
+    assert.strictEqual(seen.get(0x10000004), 0x0201);
+    assert.strictEqual(seen.get(0x10000000), 1);
+  });
+
+  test('other widths are rejected', () => {
+    assert.throws(() => buildMemoryList(fakeSource({}), { ...opts, width: 8 as unknown as 4 }));
   });
 });
