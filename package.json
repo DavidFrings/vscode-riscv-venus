@@ -155,6 +155,15 @@
 					"default": true,
 					"description": "Show Venus assembler errors in the editor while you type."
 				},
+				"riscv-venus.memoryView.layout": {
+					"type": "string",
+					"enum": [
+						"new",
+						"classic"
+					],
+					"default": "new",
+					"description": "Layout of the Memory view. You can switch it in the view itself."
+				},
 				"riscv-venus.onlyShowUsedRegs": {
 					"type": "boolean",
 					"default": false,

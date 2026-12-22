@@ -108,6 +108,8 @@ button {
 	cursor: pointer;
 }
 
+#layout { margin-left: auto; }
+
 button:hover { background: var(--vscode-button-secondaryHoverBackground); }
 button:focus-visible { outline: 1px solid var(--vscode-focusBorder); }
 

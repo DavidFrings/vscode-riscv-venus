@@ -237,3 +237,13 @@ suite('Unit: extension pack', () => {
     assert.strictEqual(json.extensionDependencies, undefined);
   });
 });
+
+suite('Unit: memory view setting', () => {
+  test('memoryView.layout picks new or classic, default new', () => {
+    const p = pkg.contributes.configuration.properties['riscv-venus.memoryView.layout'];
+    assert.deepStrictEqual(p.enum, ['new', 'classic']);
+    assert.strictEqual(p.default, 'new');
+    assert.strictEqual(p.description, 'Layout of the Memory view. You can switch it in the view itself.');
+    assert.strictEqual(vscode.workspace.getConfiguration('riscv-venus').get('memoryView.layout'), 'new');
+  });
+});

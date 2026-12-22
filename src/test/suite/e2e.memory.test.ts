@@ -19,6 +19,7 @@ suite('E2E: Memory view', () => {
     await s?.stop();
     s = undefined;
     await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    await resetSimulatorDefaults();
   });
 
   test('goto a label shows its row, an unknown name posts an error', async function () {
@@ -49,5 +50,30 @@ suite('E2E: Memory view', () => {
 
     const bytes = await hook({ command: 'setMode', mode: 'bytes' });
     assert.ok(bytes.rows.some((r: any) => r.bytes?.length === 16));
+  });
+
+  test('the setting opens the classic view; the switch keeps the address and never writes the setting', async function () {
+    this.timeout(90000);
+    const cfg = () => vscode.workspace.getConfiguration('riscv-venus');
+    // before the session: a configuration change stops a running session
+    await cfg().update('memoryView.layout', 'classic', vscode.ConfigurationTarget.Global);
+    s = await startSession(writeProgram(PROGRAM), { stopOnEntry: true });
+    await s.waitFor('stopped');
+    await vscode.commands.executeCommand('riscv-venus.openMemory');
+    const before = cfg().inspect('memoryView.layout');
+
+    const classic = await hook({ command: 'moveMemoryLocation', memAddress: '10000000' });
+    assert.strictEqual(classic.layout, 'classic');
+    assert.strictEqual(classic.lines[6].rowAddr, 0x10000000, 'hex without 0x jumps as before');
+    assert.deepStrictEqual(classic.lines[6].bytes, ['48', '69', '21', '0A']);
+
+    const model = await hook({ command: 'setLayout', layout: 'new' });
+    assert.strictEqual(model.layout, 'new');
+    assert.ok(model.rows.findIndex((r: any) => r.addr === 0x10000000) > 0, 'address kept in the new view');
+
+    const back = await hook({ command: 'setLayout', layout: 'classic' });
+    assert.strictEqual(back.layout, 'classic');
+    assert.strictEqual(back.lines[6].rowAddr, 0x10000000, 'address kept back in the classic view');
+    assert.deepStrictEqual(cfg().inspect('memoryView.layout'), before, 'the switch does not write the setting');
   });
 });

@@ -36,7 +36,7 @@ suite('Unit: webview', () => {
   });
 
   test('views use theme variables', () => {
-    for (const f of ['ledmatrix/venusLedMatrixUI.css', 'robot/venusRobotUI.css', 'sevensegboard/venusSevenSegBoardUI.css', 'memoryui/memoryNew.css']) {
+    for (const f of ['ledmatrix/venusLedMatrixUI.css', 'robot/venusRobotUI.css', 'sevensegboard/venusSevenSegBoardUI.css', 'memoryui/memoryNew.css', 'memoryui/memoryClassic.css']) {
       const css = fs.readFileSync(path.join(root, 'src', f), 'utf8');
       assert.match(css, /background[^;]*var\(--vscode-/, f);
       assert.match(css, /[^-]color:\s*var\(--vscode-/, f);
@@ -59,15 +59,14 @@ suite('Unit: webview', () => {
 
   test('views use no inline event handlers (blocked by CSP)', () => {
     const scanned: string[] = [];
-    // shortcut: memoryui is limited to the new view until the classic view loses its inline handlers (Phase 5 Task 3)
     for (const dir of ['ledmatrix', 'robot', 'sevensegboard', 'memoryui']) {
-      for (const f of fs.readdirSync(path.join(root, 'src', dir)).filter(n => /\.(js|html|svg)$/.test(n) && (dir !== 'memoryui' || n.startsWith('memoryNew.')))) {
+      for (const f of fs.readdirSync(path.join(root, 'src', dir)).filter(n => /\.(js|html|svg)$/.test(n))) {
         const text = fs.readFileSync(path.join(root, 'src', dir, f), 'utf8');
         assert.doesNotMatch(text, /\son[a-z]+\s*=\s*["']|setAttribute\(\s*["']on/i, `${dir}/${f}`);
         scanned.push(`${dir}/${f}`);
       }
     }
-    assert.ok(scanned.includes('memoryui/memoryNew.html') && scanned.includes('memoryui/memoryNew.js'), scanned.join());
+    for (const f of ['memoryNew.html', 'memoryNew.js', 'memoryClassic.html', 'memoryClassic.js']) { assert.ok(scanned.includes(`memoryui/${f}`), scanned.join()); }
   });
 
   test('LED matrix reopens with its state', async function () {
@@ -107,7 +106,7 @@ suite('Unit: webview', () => {
   });
 
   test('robot, seven segment and memory templates render with CSP', () => {
-    for (const f of ['robot/venusRobotUI.html', 'sevensegboard/venusSevenSegBoardUI.html', 'memoryui/memoryNew.html']) {
+    for (const f of ['robot/venusRobotUI.html', 'sevensegboard/venusSevenSegBoardUI.html', 'memoryui/memoryNew.html', 'memoryui/memoryClassic.html']) {
       const html = renderWebviewHtml(fs.readFileSync(path.join(root, 'src', f), 'utf8'), values, { svgSource: '<svg></svg>' });
       assert.ok(html.includes('Content-Security-Policy'), f);
       const scripts = html.match(/<script[\s>]/g)?.length ?? 0;

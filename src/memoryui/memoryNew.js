@@ -47,6 +47,7 @@ words.addEventListener('click', () => vscode.postMessage({ command: 'setMode', m
 bytesButton.addEventListener('click', () => vscode.postMessage({ command: 'setMode', mode: 'bytes' }));
 order.addEventListener('click', () => vscode.postMessage({ command: 'setOrder', order: model?.order === 'asc' ? 'desc' : 'asc' }));
 followSp.addEventListener('change', () => vscode.postMessage({ command: 'followSp', on: followSp.checked }));
+document.getElementById('layout').addEventListener('click', () => vscode.postMessage({ command: 'setLayout', layout: 'classic' }));
 wrap.addEventListener('wheel', e => {
 	if (!e.deltaY) { return; }
 	e.preventDefault();

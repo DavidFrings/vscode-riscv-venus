@@ -313,3 +313,127 @@ suite('Memory view without a program', () => {
     assert.strictEqual(posted.length, 0);
   });
 });
+
+suite('Memory UI address handling (classic view)', () => {
+  // The real simulator would start its own driver load in this test process; a stub memory is enough here.
+  const layout = () => vscode.workspace.getConfiguration('riscv-venus').inspect('memoryView.layout')?.globalValue;
+  const simPath = require.resolve('../../runtime/riscvSimulator');
+  const uiPath = require.resolve('../../memoryui/memoryUI');
+  const saved = { sim: require.cache[simPath], ui: require.cache[uiPath] };
+  let memoryUi: typeof import('../../memoryui/memoryUI').MemoryUI;
+
+  suiteSetup(async () => {
+    await vscode.workspace.getConfiguration('riscv-venus').update('memoryView.layout', 'classic', vscode.ConfigurationTarget.Global);
+    delete require.cache[uiPath];
+    require.cache[simPath] = { id: simPath, filename: simPath, loaded: true, exports: { driver: { loadByte: () => 0 } } } as any;
+    memoryUi = require('../../memoryui/memoryUI').MemoryUI;
+  });
+
+  suiteTeardown(async () => {
+    await vscode.workspace.getConfiguration('riscv-venus').update('memoryView.layout', undefined, vscode.ConfigurationTarget.Global);
+    for (const [p, e] of [[simPath, saved.sim], [uiPath, saved.ui]] as const) {
+      if (e) { require.cache[p] = e; } else { delete require.cache[p]; }
+    }
+  });
+
+  type Handler = (m: any) => void;
+  let handler: Handler;
+  let posted: any[];
+  let orig: typeof vscode.window.createWebviewPanel;
+
+  let panel: any;
+  const fakePanel = () => panel = {
+    visible: true,
+    webview: {
+      html: '',
+      cspSource: 'vscode-resource:',
+      asWebviewUri: (u: vscode.Uri) => u,
+      postMessage: (m: any) => { posted.push(m); return Promise.resolve(true); },
+      onDidReceiveMessage: (h: Handler) => { handler = h; return { dispose() { } }; },
+    },
+    onDidDispose: () => ({ dispose() { } }),
+    onDidChangeViewState: () => ({ dispose() { } }),
+    reveal() { },
+    dispose() { },
+  };
+
+  /** Sends a message and returns [first, centre] row address of the latest update. */
+  const send = (msg: any) => {
+    posted.length = 0;
+    handler(msg);
+    const lines = posted[posted.length - 1].lines;
+    return { first: lines[0].rowAddr, centre: lines[6].rowAddr, count: lines.length, lines };
+  };
+
+  setup(() => {
+    posted = [];
+    orig = vscode.window.createWebviewPanel;
+    (vscode.window as any).createWebviewPanel = () => fakePanel();
+    memoryUi.instance = undefined; // an instance without panel would throw on dispose
+    memoryUi.createNewInstance(root).show();
+  });
+
+  teardown(() => {
+    memoryUi.instance?.dispose();
+    (vscode.window as any).createWebviewPanel = orig;
+  });
+
+  test('opening posts 13 rows around address 0', () => {
+    const { count, first } = send({ command: 'updateDisplayType', displayType: 'Hex' });
+    assert.strictEqual(count, 13);
+    assert.strictEqual(first, -24);
+  });
+
+  test('moveMemoryLocation parses hex with and without 0x, rounded down to a word', () => {
+    assert.strictEqual(send({ command: 'moveMemoryLocation', memAddress: '1000' }).centre, 0x1000);
+    assert.strictEqual(send({ command: 'moveMemoryLocation', memAddress: '0x2004' }).centre, 0x2004);
+    assert.strictEqual(send({ command: 'moveMemoryLocation', memAddress: 'ff' }).centre, 0xfc);
+    assert.strictEqual(send({ command: 'moveMemoryLocation', memAddress: 'FF' }).centre, 0xfc);
+  });
+
+  test('moveMemoryLocation with invalid input jumps to address 0', () => {
+    send({ command: 'moveMemoryLocation', memAddress: '1000' });
+    assert.strictEqual(send({ command: 'moveMemoryLocation', memAddress: 'zz' }).centre, 0);
+    send({ command: 'moveMemoryLocation', memAddress: '1000' });
+    assert.strictEqual(send({ command: 'moveMemoryLocation', memAddress: '' }).centre, 0);
+  });
+
+  test('moveMemoryJump selects the segment start, unknown segment falls back to text', () => {
+    assert.strictEqual(send({ command: 'moveMemoryJump', segment: 'Data' }).centre, 0x10000000);
+    assert.strictEqual(send({ command: 'moveMemoryJump', segment: 'Heap' }).centre, 0x10008000);
+    assert.strictEqual(send({ command: 'moveMemoryJump', segment: 'Stack' }).centre, 0x7ffffff0);
+    assert.strictEqual(send({ command: 'moveMemoryJump', segment: 'Nope' }).centre, 0);
+  });
+
+  test('moveMemoryUp and Down move by six rows, never below 0', () => {
+    send({ command: 'moveMemoryLocation', memAddress: '100' });
+    assert.strictEqual(send({ command: 'moveMemoryUp' }).centre, 0x100 + 24);
+    assert.strictEqual(send({ command: 'moveMemoryDown' }).centre, 0x100);
+    send({ command: 'moveMemoryLocation', memAddress: '8' });
+    posted.length = 0;
+    handler({ command: 'moveMemoryDown' });
+    assert.strictEqual(posted.length, 0);
+  });
+
+  test('bytes per row and display type change the formatting', () => {
+    send({ command: 'moveMemoryLocation', memAddress: '0' });
+    assert.strictEqual(send({ command: 'updateBytesPerRow', bytesPerRow: 8 }).lines[0].bytes.length, 8);
+    send({ command: 'updateDisplayType', displayType: 'Binary' });
+    assert.ok(send({ command: 'moveMemoryJump', segment: 'Text' }).lines[6].bytes.every((b: string) => /^[01]{8}$/.test(b)));
+    send({ command: 'updateDisplayType', displayType: 'Bogus' });
+    assert.ok(send({ command: 'moveMemoryJump', segment: 'Text' }).lines[6].bytes.every((b: string) => /^[01]{8}$/.test(b)));
+  });
+
+  test('the setting opens the classic template, the switch changes only the open panel', () => {
+    assert.match(panel.webview.html, /memoryClassic\.js/);
+    send({ command: 'moveMemoryLocation', memAddress: '1000' });
+    posted.length = 0;
+    handler({ command: 'setLayout', layout: 'new' });
+    assert.match(panel.webview.html, /memoryNew\.js/);
+    assert.strictEqual(posted[posted.length - 1].command, 'loadState');
+    handler({ command: 'setLayout', layout: 'classic' });
+    assert.match(panel.webview.html, /memoryClassic\.js/);
+    assert.strictEqual(posted[posted.length - 1].lines[6].rowAddr, 0x1000, 'address kept across both switches');
+    assert.strictEqual(layout(), 'classic');
+  });
+});

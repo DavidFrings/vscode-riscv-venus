@@ -100,6 +100,11 @@ You can view the memory contents by opening the memory view with `CTRL+P` and
 You can select which segment to view and scroll through the memory words (as in
 the online Venus version).
 
+The button "Classic view" at the top switches to the old layout, "New view"
+switches back. The button changes only the open view; the setting
+`riscv-venus.memoryView.layout` (`new` or `classic`) picks the layout when the
+view opens.
+
 ### Accessing registers
 
 You can change the registers by clicking on their value, update the value and
