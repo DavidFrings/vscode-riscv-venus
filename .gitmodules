@@ -1,4 +1,4 @@
 [submodule "src/runtime/venus"]
 	path = src/runtime/venus
-	url = https://github.com/hm-riscv/venus.git
-	branch = develop
+	url = https://github.com/DavidFrings/venus.git
+	branch = perf/instruction-lookup
