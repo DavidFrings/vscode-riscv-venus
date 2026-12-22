@@ -71,6 +71,8 @@ function lint(text: string): Problem[] {
 // Venus stops after the first failing pass (pass one, then pass two), so errors of later passes need another round.
 const MAX_ROUNDS = 50;
 const MAX_ERRORS = 50;
+// each round re-assembles the whole file (~130 ms per 5000 lines)
+const TIME_BUDGET_MS = 250;
 
 /**
  * Collects every error: after each failing round the lines with errors are blanked (keeping their label
@@ -83,23 +85,26 @@ function assembleAndLink(text: string): Problem[] {
 	const problems: Problem[] = [];
 	let warnings: Problem[] = []; // of the last round that assembled
 	/** Blanks 1-based line n; false if there is nothing left to remove (no progress possible). */
-	const blank = (n: number): boolean => {
+	const blank = (n: number, message: string): boolean => {
 		const old = lines[n - 1];
 		if (old === undefined || old.trim() === '') { return false; }
 		const labels = /^\s*(?:[\w.$]+:\s*)*/.exec(old)![0];
-		lines[n - 1] = touched.has(n) || labels === old ? '' : labels;
+		// a duplicate label would fail again if kept
+		const keepLabels = !touched.has(n) && labels !== old && !/label \S+ defined twice/.test(message);
+		lines[n - 1] = keepLabels ? labels : '';
 		touched.add(n);
 		return true;
 	};
 	const checkLabels = !/^\s*\.import\b/m.test(text);
-	for (let round = 0; round < MAX_ROUNDS && problems.length < MAX_ERRORS; round++) {
+	const start = Date.now();
+	for (let round = 0; round < MAX_ROUNDS && problems.length < MAX_ERRORS && (round === 0 || Date.now() - start < TIME_BUDGET_MS); round++) {
 		const out = vb.assembler.Assembler.assemble_6hosri$(lines.join('\n'));
 		const errors = out.errors.toArray();
 		if (errors.length > 0) {
 			let progress = false;
 			for (const e of errors) {
 				problems.push({ line: e.line ?? -1, message: e.message ?? '', isError: true });
-				progress = blank(e.line ?? -1) || progress;
+				progress = blank(e.line ?? -1, e.message ?? '') || progress;
 			}
 			if (!progress) { break; }
 			continue;
@@ -107,10 +112,14 @@ function assembleAndLink(text: string): Problem[] {
 		warnings = out.warnings.toArray().map((w: any) => ({ line: w.line ?? -1, message: w.message ?? '', isError: false }));
 		if (!checkLabels) { break; }
 		// what the linker would report one at a time: every used label the (single) program does not define
-		const defined = new Set<string>(out.prog.labels.keys.toArray());
-		const undefinedLabels = new Map<string, number>();
-		for (const r of [...out.prog.relocationTable.toArray(), ...out.prog.dataRelocationTable.toArray()]) {
-			if (r.label !== '' && !defined.has(r.label) && !undefinedLabels.has(r.label)) { undefinedLabels.set(r.label, r.dbg?.lineNo ?? -1); }
+		let undefinedLabels = new Map<string, number>();
+		try {
+			const defined = new Set<string>(out.prog.labels.keys.toArray());
+			for (const r of [...out.prog.relocationTable.toArray(), ...out.prog.dataRelocationTable.toArray()]) {
+				if (r.label !== '' && !defined.has(r.label) && !undefinedLabels.has(r.label)) { undefinedLabels.set(r.label, r.dbg.lineNo); }
+			}
+		} catch {
+			undefinedLabels = new Map(); // Venus internals changed: the linker below still reports the first one
 		}
 		const assembled = lines.join('\n');
 		for (const [label, fallback] of undefinedLabels) {
@@ -124,12 +133,18 @@ function assembleAndLink(text: string): Problem[] {
 				vb.linker.Linker.link_lpgfe$(new vb.linker.ProgramAndLibraries(kotlin.kotlin.collections.listOf_mh5how$(out.prog), simulator.driver.VFS));
 			} catch (e: any) {
 				if (!(e instanceof vb.assembler.AssemblerError)) { throw e; }
-				problems.push({ line: e.dbg?.lineNo ?? -1, message: String(e.message), isError: true });
+				const label = /label (\S+) used but not defined/.exec(String(e.message))?.[1];
+				const used = label ? linesUsing(assembled, label) : [];
+				for (const line of used.length ? used : [e.dbg?.lineNo ?? -1]) {
+					problems.push({ line, message: label ? `label ${label} used but not defined` : String(e.message), isError: true });
+				}
 			}
 		}
 		break;
 	}
-	return problems.slice(0, MAX_ERRORS).concat(warnings);
+	const seen = new Set<string>();
+	const unique = problems.filter(p => { const k = p.line + '\n' + p.message; return !seen.has(k) && !!seen.add(k); });
+	return unique.slice(0, MAX_ERRORS).concat(warnings);
 }
 
 /** Shows Venus assembler and linker errors of open RISC-V documents as diagnostics while you type. */

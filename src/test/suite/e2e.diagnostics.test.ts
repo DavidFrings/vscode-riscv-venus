@@ -153,6 +153,14 @@ suite('Diagnostics', () => {
 		]);
 	});
 
+	test('a duplicate label is reported once', async () => {
+		const doc = await open('main:\n  li a0, 1\nmain: addi a0, a0, 1\n  ecall\n');
+		await diagnostics(doc.uri, x => x.length > 0);
+		await sleep(SETTLE_MS);
+		const d = vscode.languages.getDiagnostics(doc.uri);
+		assert.deepStrictEqual(d.map(x => [x.range.start.line, x.message]), [[2, 'label main defined twice']]);
+	});
+
 	test('many bad lines stop at the cap', async () => {
 		const doc = await open('main:\n' + '  foo x1\n'.repeat(60));
 		const d = await diagnostics(doc.uri, x => x.length > 0);
