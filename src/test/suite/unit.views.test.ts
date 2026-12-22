@@ -298,6 +298,13 @@ suite('Memory view without a program', () => {
     assert.strictEqual(state.scrollTo, undefined);
   });
 
+  test('the page\'s ready gets the state of a fresh panel', () => {
+    const state = send({ command: 'ready' });
+    assert.deepStrictEqual(state.list.rows, []);
+    assert.strictEqual(state.list.width, 4);
+    assert.strictEqual(state.scrollTo, undefined);
+  });
+
   test('goto without a program reports an error once', () => {
     assert.strictEqual(send({ command: 'goto', text: 'sp' }).error, 'No program loaded.');
     assert.strictEqual(send({ command: 'labels', on: true }).error, undefined);

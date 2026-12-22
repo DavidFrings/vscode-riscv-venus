@@ -27,6 +27,16 @@ suite('E2E: Memory view', () => {
   /** The free gap between the heap and the stack. */
   const freeGap = (m: any) => gaps(m).filter((g: any) => g.segment === 'free').sort((x: any, y: any) => y.gapTo - x.gapTo)[0];
 
+  /** The first state a freshly opened view posts: after its page sent `ready`, without any message from the test. */
+  async function firstState() {
+    for (let i = 0; i < 100; i++) {
+      const state = await hook();
+      if (state.list) { return state; }
+      await new Promise(r => setTimeout(r, 200));
+    }
+    throw new Error('the Memory view posted no state');
+  }
+
   async function step(s: TestSession) {
     const seen = s.events.filter(e => e.event === 'stopped' && e.body.reason === 'step').length;
     await s.session.customRequest('next', { threadId: 1 });
@@ -41,7 +51,7 @@ suite('E2E: Memory view', () => {
     await s.waitFor('stopped');
     await vscode.commands.executeCommand('riscv-venus.openMemory');
 
-    const first = await hook();
+    const first = await firstState();
     assert.strictEqual(first.layout, 'new');
     assert.strictEqual(first.list.width, 4);
     assert.strictEqual(first.list.labels, false);
@@ -78,6 +88,15 @@ suite('E2E: Memory view', () => {
     assert.strictEqual(far.scrollTo, 0x40000000);
     assert.ok(rows(far).some((r: any) => r.addr === 0x40000000), 'the target row is unfolded');
     assert.strictEqual(far.list.rows.length, labels.list.rows.length + 50 + 1, '50 rows around the target, the gap split in two');
+
+    // at most 20 jump targets stay unfolded: the oldest fold again
+    const target = (i: number) => 0x20000000 + i * 0x1000000;
+    let last: any;
+    for (let i = 0; i <= 20; i++) { last = await hook({ command: 'goto', text: '0x' + target(i).toString(16) }); }
+    assert.ok(rows(last).some((r: any) => r.addr === target(20)));
+    assert.ok(rows(last).some((r: any) => r.addr === target(1)), 'the 20 latest stay');
+    assert.ok(!rows(last).some((r: any) => r.addr === target(0)), 'the oldest folded');
+    assert.ok(!rows(last).some((r: any) => r.addr === 0x40000000), 'older ones folded');
   });
 
   test('only gaps under 100 bytes open, whole, and fold again; follow sp scrolls to sp at every stop', async function () {
@@ -87,7 +106,7 @@ suite('E2E: Memory view', () => {
     await s.waitFor('stopped');
     await vscode.commands.executeCommand('riscv-venus.openMemory');
 
-    const base = await hook();
+    const base = await firstState();
     const big = freeGap(base);
     const same = await hook({ command: 'unfold', gapFrom: big.gapFrom, gapTo: big.gapTo });
     assert.strictEqual(same.list.rows.length, base.list.rows.length, 'a large gap does not open');
@@ -150,6 +169,8 @@ suite('E2E: Memory view', () => {
     const model = await hook({ command: 'setLayout', layout: 'new' });
     assert.strictEqual(model.layout, 'new');
     assert.strictEqual(model.scrollTo, 0x10000000, 'address kept in the new view');
+    // the page loads after the switch: its `ready` gets the jump again
+    assert.strictEqual((await hook({ command: 'ready' })).scrollTo, 0x10000000);
     assert.ok(rows(model).some((r: any) => r.addr === 0x10000000));
 
     const back = await hook({ command: 'setLayout', layout: 'classic' });

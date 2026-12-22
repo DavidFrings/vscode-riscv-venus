@@ -28,7 +28,7 @@ export class MemoryUI extends VenusWebviewPanel {
 	private scrollTo: number | undefined;
 	/** Parse error of the last `goto`, sent once. */
 	private error: string | undefined;
-	private lastState: any;
+	private lastState: LoadState | undefined;
 	/** Template of the open panel; the setting picks it when the panel opens, the button in the view switches it. */
 	private layout: 'new' | 'classic' = 'new';
 	private classic = new ClassicState();
@@ -103,7 +103,6 @@ export class MemoryUI extends VenusWebviewPanel {
 	public testMessage(message?: any): any {
 		if (message) { this.onMessage(message); }
 		this.flush();
-		if (!this.lastState && this.layout === 'new') { this.postState(); }
 		return { layout: this.layout, ...(this.layout === 'classic' ? this.lastClassic : this.lastState) };
 	}
 
@@ -162,6 +161,8 @@ export class MemoryUI extends VenusWebviewPanel {
 				if ((m.layout === 'new' || m.layout === 'classic') && m.layout !== this.layout) { this.switchLayout(m.layout); }
 				break;
 			case 'ready':
+				// a freshly loaded page (new panel, template switch, reload) may have missed the last jump
+				if (this.layout === 'new') { this.scrollTo = this.keep; }
 				break;
 			// classic view
 			case 'moveMemoryJump':
@@ -198,6 +199,8 @@ export class MemoryUI extends VenusWebviewPanel {
 		const row = this.rowOf(addr);
 		if (!buildMemoryList(src, this.listOptions(), this.prevStop).rows.some(r => 'addr' in r && r.addr === row)) {
 			this.opts.unfolded.push(unfoldAround(addr, this.opts.width));
+			// keep the list bounded: the oldest jump targets fold again
+			if (this.opts.unfolded.length > MAX_JUMPS) { this.opts.unfolded.shift(); }
 		}
 		this.keep = this.scrollTo = row;
 	}
@@ -228,6 +231,10 @@ export class MemoryUI extends VenusWebviewPanel {
 }
 
 type Interval = { from: number; to: number };
+/** Message the new view renders. */
+interface LoadState { command: 'loadState'; list: MemoryList; expanded: Interval[]; followSp: boolean; scrollTo?: number; error?: string; }
+/** Most goto intervals kept unfolded. */
+const MAX_JUMPS = 20;
 /** Gaps smaller than this many bytes can be opened. */
 const SMALL_GAP = 100;
 

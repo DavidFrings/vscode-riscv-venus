@@ -166,3 +166,5 @@ window.addEventListener('message', e => {
 		if (tr) { wrap.scrollTop = tr.offsetTop - keep.offset; }
 	}
 });
+
+vscode.postMessage({ command: 'ready' });
