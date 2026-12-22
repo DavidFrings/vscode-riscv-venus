@@ -1,6 +1,7 @@
 // Memory view (new layout): formats the model the extension posts; all address logic lives in the extension.
 const vscode = acquireVsCodeApi();
 
+const RESERVED = 0x80000000;
 const SEGMENT_TITLES = { text: 'Text', data: 'Data', heap: 'Heap \u2191', stack: 'Stack \u2193', free: 'Free' };
 
 const hex = (n, digits = 8) => (n >>> 0).toString(16).toUpperCase().padStart(digits, '0');
@@ -55,7 +56,8 @@ wrap.addEventListener('wheel', e => {
 }, { passive: false });
 
 let rows = 0;
-new ResizeObserver(() => {
+/** Posts the number of rows that fit; measured again after each render, since the first has no row to measure. */
+function measureRows() {
 	const rowHeight = tbody.querySelector('tr.seg')?.offsetHeight || 20;
 	// leave room for the header and a few segment headings
 	const n = Math.max(1, Math.floor(wrap.clientHeight / rowHeight) - 4);
@@ -63,7 +65,8 @@ new ResizeObserver(() => {
 		rows = n;
 		vscode.postMessage({ command: 'setRows', rows: n });
 	}
-}).observe(wrap);
+}
+new ResizeObserver(measureRows).observe(wrap);
 
 /** Memory map, 0x0 at the bottom: each segment and marker jumps to its address. */
 function renderMap(s) {
@@ -103,16 +106,19 @@ function renderTable(m) {
 	for (const r of m.rows) {
 		if (r.addr === undefined) {
 			const gap = el('tr', 'gap');
-			const td = el('td', '', `\u2026 free: 0x${hex(r.gapFrom)} to 0x${hex(r.gapTo)} \u2026`);
+			const kind = r.segment !== 'free' ? 'zero' : r.gapFrom >= RESERVED ? 'reserved' : 'free';
+			const td = el('td', '', `\u2026 ${kind}: 0x${hex(r.gapFrom)} to 0x${hex(r.gapTo)} \u2026`);
 			td.colSpan = head.length;
 			gap.append(td);
 			out.push(gap);
 			continue;
 		}
-		if (r.segment !== segment) {
-			segment = r.segment;
-			const h = el('tr', 'heading seg-' + segment);
-			const td = el('td', '', SEGMENT_TITLES[segment]);
+		// the map calls free space from 0x80000000 up "reserved"
+		const title = r.segment === 'free' && r.addr >= RESERVED ? 'Reserved' : SEGMENT_TITLES[r.segment];
+		if (title !== segment) {
+			segment = title;
+			const h = el('tr', 'heading seg-' + r.segment);
+			const td = el('td', '', title);
 			td.colSpan = head.length;
 			h.append(td);
 			out.push(h);
@@ -152,4 +158,5 @@ window.addEventListener('message', e => {
 	map.hidden = model.rows.length === 0;
 	if (model.rows.length) { renderMap(model.segments); }
 	renderTable(model);
+	measureRows();
 });

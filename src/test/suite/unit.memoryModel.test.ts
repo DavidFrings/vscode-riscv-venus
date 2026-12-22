@@ -76,9 +76,9 @@ suite('Memory model', () => {
     const src = fakeSource({ 0x10000000: 7 }, { t0: 0x10000020 });
     const m = buildMemoryModel(src, { anchor: 0x10000000, rows: 4, order: 'asc', mode: 'words' });
     assert.ok(isRow(m.rows[0]) && m.rows[0].addr === 0x10000000);
-    assert.deepStrictEqual(m.rows[1], { gapFrom: 0x10000004, gapTo: 0x1000001f });
+    assert.deepStrictEqual(m.rows[1], { gapFrom: 0x10000004, gapTo: 0x1000001f, segment: 'data' });
     assert.ok(isRow(m.rows[2]) && m.rows[2].addr === 0x10000020 && m.rows[2].regs.includes('t0'));
-    assert.deepStrictEqual(m.rows[3], { gapFrom: 0x10000024, gapTo: 0x10007fff });
+    assert.deepStrictEqual(m.rows[3], { gapFrom: 0x10000024, gapTo: 0x10007fff, segment: 'data' });
 
     // fewer than four zero words stay as rows
     const short = buildMemoryModel(fakeSource({ 0x10000000: 7, 0x1000000c: 9 }), { anchor: 0x10000000, rows: 4, order: 'asc', mode: 'words' });
@@ -91,8 +91,8 @@ suite('Memory model', () => {
     const [top, free, data] = m.rows;
     assert.ok(isRow(top) && top.addr === 0x7ffffff0 && top.segment === 'stack' && top.regs.includes('sp'));
     // free space between the heap end and the stack, then the zero tail of the data segment
-    assert.deepStrictEqual(free, { gapFrom: 0x10008000, gapTo: 0x7fffffef });
-    assert.deepStrictEqual(data, { gapFrom: 0x10000004, gapTo: 0x10007fff });
+    assert.deepStrictEqual(free, { gapFrom: 0x10008000, gapTo: 0x7fffffef, segment: 'free' });
+    assert.deepStrictEqual(data, { gapFrom: 0x10000004, gapTo: 0x10007fff, segment: 'data' });
     assert.strictEqual(m.order, 'desc');
     assert.strictEqual(m.segments.sp, 0x7ffffff0);
   });
@@ -120,6 +120,34 @@ suite('Memory model', () => {
     assert.deepStrictEqual(programLabels(text, sizes), { msg: 0x10000000, main: 0, loop: 8 });
     assert.deepStrictEqual(programLabels(text + '  nop\n', sizes), {}, 'text size changed');
     assert.deepStrictEqual(programLabels(text + '  bogus a0\n', sizes), {}, 'assembler error');
+  });
+
+  test('the walk reads a bounded number of words, whatever sp and the heap are', () => {
+    const view = { anchor: 0x7ffffffc, rows: 30, order: 'desc' as const, mode: 'words' as const };
+    // per row at most one run of MAX_RUN words is read (bound from memoryModel.ts), plus the row itself
+    const bound = view.rows * (8192 + 1);
+    const cases: [string, Record<string, number>, typeof seg][] = [
+      ['sp = 0', { sp: 0 }, seg],
+      ['sp in .data', { sp: 0x10000100 }, seg],
+      ['1 MB zero heap', {}, { ...seg, heapEnd: 0x10008000 + 0x100000 }],
+    ];
+    for (const [name, regs, segments] of cases) {
+      for (const order of ['desc', 'asc'] as const) {
+        let calls = 0;
+        // throws instead of counting on, so an unbounded walk fails fast instead of freezing the test host
+        const src = { ...fakeSource({}, regs, segments), loadWord: () => { if (++calls > bound) { throw new Error(`${name} ${order}: more than ${bound} loadWord calls`); } return 0; } };
+        const m = buildMemoryModel(src, { ...view, order, anchor: order === 'desc' ? 0x7ffffffc : 0x10008000 });
+        assert.ok(m.rows.length > 0, name);
+      }
+    }
+    // sp outside the stack area does not stretch the stack down to it
+    const low = buildMemoryModel(fakeSource({}, { sp: 0x10000100 }), { anchor: 0x40000000, rows: 1, order: 'desc', mode: 'words' });
+    assert.ok(!isRow(low.rows[0]) && low.rows[0].segment === 'free');
+  });
+
+  test('labels are found in CRLF files', () => {
+    const text = '.data\r\nmsg: .asciiz "hi"\r\n.text\r\nmain:\r\n  la a0, msg\r\nloop:\r\n  j loop\r\n';
+    assert.deepStrictEqual(programLabels(text, { textSize: 12, dataSize: 3 }), { msg: 0x10000000, main: 0, loop: 8 });
   });
 
   test('bytes mode uses 16 byte rows', () => {

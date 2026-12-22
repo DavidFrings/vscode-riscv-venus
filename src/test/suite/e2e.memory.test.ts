@@ -50,6 +50,27 @@ suite('E2E: Memory view', () => {
 
     const bytes = await hook({ command: 'setMode', mode: 'bytes' });
     assert.ok(bytes.rows.some((r: any) => r.bytes?.length === 16));
+
+    await hook({ command: 'setMode', mode: 'words' });
+    await hook({ command: 'goto', text: 'msg' });
+    const asc = await hook({ command: 'setOrder', order: 'asc' });
+    assert.ok(asc.rows.some((r: any) => r.labels?.includes('msg')), 'the order switch keeps the jump target in view');
+  });
+
+  test('a new session refreshes the open view at stop on entry', async function () {
+    this.timeout(120000);
+    s = await startSession(writeProgram(PROGRAM), { stopOnEntry: true });
+    await s.waitFor('stopped');
+    await vscode.commands.executeCommand('riscv-venus.openMemory');
+    const first = await hook({ command: 'goto', text: 'msg' });
+    assert.ok(first.rows.some((r: any) => r.labels?.includes('msg')));
+    await s.stop();
+    s = await startSession(writeProgram('.data\nother: .word 7\n.text\nstart:\nli a0, 10\necall\n'), { stopOnEntry: true });
+    await s.waitFor('stopped');
+    const rows = (await hook()).rows;
+    const labels = rows.flatMap((r: any) => r.labels ?? []);
+    assert.ok(!labels.includes('msg'), 'no label of the previous program: ' + labels.join());
+    assert.ok(labels.includes('other') || labels.includes('start'), 'labels of the new program: ' + labels.join());
   });
 
   test('the setting opens the classic view; the switch keeps the address and never writes the setting', async function () {

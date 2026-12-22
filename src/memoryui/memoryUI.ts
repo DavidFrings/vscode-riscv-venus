@@ -88,6 +88,10 @@ export class MemoryUI extends VenusWebviewPanel {
 	public resetMemory() {
 		this.prevStop = new Map();
 		this.seen = new Map();
+		this.keep = undefined;
+		// a stop on entry posts no update: show the new program now (called after it is assembled); also when hidden,
+		// since the panel may not count as visible while the debugger opens the source
+		if (this.panel) { this.schedule(); }
 	}
 
 	/** Test hook (e2e tests reach the bundled view only through a command): handles `message`, returns the last model. */
@@ -127,11 +131,14 @@ export class MemoryUI extends VenusWebviewPanel {
 				this.schedule();
 				return;
 			case 'setMode':
+			case 'setOrder': {
+				const src = this.source();
+				const mid = this.middle(src);
 				if (m.mode === 'words' || m.mode === 'bytes') { this.view.mode = m.mode; }
-				break;
-			case 'setOrder':
 				if (m.order === 'desc' || m.order === 'asc') { this.view.order = m.order; }
+				if (src) { this.view.anchor = this.centred(src, mid); }
 				break;
+			}
 			case 'followSp':
 				this.view.followSp = this.followPending = !!m.on;
 				break;
@@ -165,7 +172,7 @@ export class MemoryUI extends VenusWebviewPanel {
 				if (FORMATTERS.has(m.displayType)) { this.classic.displayType = m.displayType; }
 				break;
 			case 'updateBytesPerRow':
-				this.classic.bytesPerRow = Number(m.bytesPerRow);
+				if ([1, 2, 4].includes(Number(m.bytesPerRow))) { this.classic.bytesPerRow = Number(m.bytesPerRow); }
 				break;
 			default:
 				return;
@@ -215,15 +222,19 @@ export class MemoryUI extends VenusWebviewPanel {
 	/** Switches the open panel's template; the address in the middle of the view stays. Never writes the setting. */
 	private switchLayout(layout: 'new' | 'classic') {
 		const src = this.source();
-		const half = Math.floor(this.view.rows / 2);
 		if (layout === 'classic') {
-			this.classic.address = this.keep ?? (src ? this.moved(src, this.view.anchor, half) : this.view.anchor);
+			this.classic.address = this.middle(src);
 		} else {
 			this.keep = this.classic.address >>> 0;
 			this.view.anchor = src ? this.centred(src, this.keep) : this.keep;
 		}
 		this.layout = layout;
 		this.setTemplate(TEMPLATES[layout]);
+	}
+
+	/** Address in the middle of the view: the last jump target, else the middle row. */
+	private middle(src: MemorySource | undefined): number {
+		return this.keep ?? (src ? this.moved(src, this.view.anchor, Math.floor(this.view.rows / 2)) : this.view.anchor);
 	}
 
 	/** First row that shows `addr` in the middle of the view. */

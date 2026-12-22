@@ -28,7 +28,7 @@ export interface MemoryRow {
 }
 
 /** Collapsed run of empty rows; `gapTo` is the last byte (inclusive). */
-export interface GapRow { gapFrom: number; gapTo: number; }
+export interface GapRow { gapFrom: number; gapTo: number; segment: Segment; }
 
 export interface MemoryView { anchor: number; rows: number; order: 'desc' | 'asc'; mode: 'words' | 'bytes'; followSp?: boolean; }
 
@@ -45,6 +45,8 @@ export const ABI_NAMES = ['zero', 'ra', 'sp', 'gp', 'tp', 't0', 't1', 't2', 's0'
 	'a6', 'a7', 's2', 's3', 's4', 's5', 's6', 's7', 's8', 's9', 's10', 's11', 't3', 't4', 't5', 't6'];
 
 const MAX_ADDR = 0xFFFFFFFF;
+/** Most empty rows of data, heap or stack read for one gap row; a longer run becomes several gap rows. 8192 words keep the default data tail up to the heap in one row. */
+const MAX_RUN = 8192;
 const NUM = '0[xX][0-9a-fA-F]+|\\d+';
 const ADDRESS = new RegExp(`^\\s*([A-Za-z_.$][\\w.$]*|${NUM})\\s*(?:([+-])\\s*(${NUM}))?\\s*$`);
 
@@ -84,7 +86,8 @@ export function buildMemoryModel(src: MemorySource, view: MemoryView, prev?: Map
 	const rowOf = (a: number) => a - (a % size);
 	const s = src.segments;
 	const sp = (src.regs.sp ?? s.stackBegin) >>> 0;
-	const stackLow = Math.min(sp, s.stackBegin);
+	// an sp outside [heap end, 0x80000000) (sp = 0, sp moved into .data) does not stretch the stack down to it
+	const stackLow = sp >= s.heapEnd && sp < 0x80000000 ? Math.min(sp, s.stackBegin) : s.stackBegin;
 	// `.data_start` can move the data above the heap; below the heap the data segment reaches up to it
 	const dataEnd = s.dataBegin < s.heapBegin ? Math.max(s.dataEnd, s.heapBegin) : s.dataEnd;
 
@@ -148,11 +151,12 @@ export function buildMemoryModel(src: MemorySource, view: MemoryView, prev?: Map
 	while (rows.length < view.rows && inRange(a)) {
 		const seg = segmentOf(a);
 		let b = a;
-		while (inRange(b) && segmentOf(b) === seg && isEmpty(b, seg)) {
+		let run = 0;
+		while (inRange(b) && segmentOf(b) === seg && (seg === 'free' || run++ < MAX_RUN) && isEmpty(b, seg)) {
 			b = seg === 'free' ? nextStop(b) : b + step;
 		}
 		if (Math.abs(b - a) >= 4 * size) {
-			rows.push({ gapFrom: Math.min(a, b - step), gapTo: Math.max(a, b - step) + size - 1 });
+			rows.push({ gapFrom: Math.min(a, b - step), gapTo: Math.max(a, b - step) + size - 1, segment: seg });
 			a = b;
 			continue;
 		}

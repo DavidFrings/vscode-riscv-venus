@@ -417,7 +417,8 @@ suite('Memory UI address handling (classic view)', () => {
 
   test('bytes per row and display type change the formatting', () => {
     send({ command: 'moveMemoryLocation', memAddress: '0' });
-    assert.strictEqual(send({ command: 'updateBytesPerRow', bytesPerRow: 8 }).lines[0].bytes.length, 8);
+    assert.strictEqual(send({ command: 'updateBytesPerRow', bytesPerRow: '2' }).lines[0].bytes.length, 2);
+    assert.strictEqual(send({ command: 'updateBytesPerRow', bytesPerRow: 8 }).lines[0].bytes.length, 2, 'only 1, 2 and 4');
     send({ command: 'updateDisplayType', displayType: 'Binary' });
     assert.ok(send({ command: 'moveMemoryJump', segment: 'Text' }).lines[6].bytes.every((b: string) => /^[01]{8}$/.test(b)));
     send({ command: 'updateDisplayType', displayType: 'Bogus' });
