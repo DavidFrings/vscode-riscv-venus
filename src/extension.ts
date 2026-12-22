@@ -61,6 +61,17 @@ export function activate(context: vscode.ExtensionContext) {
 		VenusSevenSegBoardUI.getInstance().show();
 	}));
 
+	context.subscriptions.push(vscode.commands.registerCommand('riscv-venus.debugFile', async () => {
+		const doc = vscode.window.activeTextEditor?.document;
+		if (!doc || doc.languageId !== 'riscv') {
+			vscode.window.showInformationMessage('Open a RISC-V assembly file to run it.');
+			return false;
+		}
+		return vscode.debug.startDebugging(vscode.workspace.getWorkspaceFolder(doc.uri), {
+			type: 'venus', request: 'launch', name: 'Venus: Run Current File', program: doc.uri.fsPath, stopOnEntry: false
+		});
+	}));
+
 	context.subscriptions.push(vscode.commands.registerCommand('riscv-venus.openAssembly', async config => {
 		AssemblyView.getInstance().show();
 	}));

@@ -146,6 +146,12 @@
 		},
 		"commands": [
 			{
+				"command": "riscv-venus.debugFile",
+				"category": "Venus",
+				"title": "Run Current File",
+				"icon": "$(play)"
+			},
+			{
 				"command": "riscv-venus.openAssembly",
 				"category": "Venus",
 				"title": "Open Assembly",
@@ -227,6 +233,21 @@
 				}
 			}
 		],
+		"menus": {
+			"editor/title/run": [
+				{
+					"command": "riscv-venus.debugFile",
+					"when": "resourceLangId == riscv",
+					"group": "navigation"
+				}
+			],
+			"commandPalette": [
+				{
+					"command": "riscv-venus.debugFile",
+					"when": "editorLangId == riscv"
+				}
+			]
+		},
 		"views": {
 			"debug": [
 				{

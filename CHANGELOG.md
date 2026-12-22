@@ -10,6 +10,7 @@
 * Throttle LED matrix, 7-segment and robot view updates to reduce UI freezes (#107)
 * Run programs much faster by default; new setting riscv-venus.maxInstructionsPerSecond restores the old pacing
 * Add unit and end-to-end tests for runtime, views, commands and debugging
+* Run button in the editor title for RISC-V files (`Venus: Run Current File`).
 
 ## 1.9.3
 * Publish to Open VSX via trusted publishing
