@@ -1,0 +1,283 @@
+# Review package: 5fbfe20..HEAD
+
+## Commits
+2726cb5 fix: throttle seven segment and robot view updates
+
+## Files changed
+ src/robot/venusRobotUI.ts                 | 18 ++++++++++++------
+ src/sevensegboard/venusSevenSegBoardUI.ts | 14 +++++++++++---
+ src/test/suite/sevenSegBoard.test.ts      | 30 ++++++++++++++++++++++++++++++
+ 3 files changed, 53 insertions(+), 9 deletions(-)
+
+## Diff
+diff --git a/src/robot/venusRobotUI.ts b/src/robot/venusRobotUI.ts
+index dd01ae9..064644f 100644
+--- a/src/robot/venusRobotUI.ts
++++ b/src/robot/venusRobotUI.ts
+@@ -1,27 +1,29 @@
+ import * as vscode from 'vscode'
+ import fs from 'fs'
++import { ThrottledUpdate } from '../throttledUpdate';
+ 
+ /**
+  * Manages cat coding webview panels
+  */
+ export class VenusRobotUI {
+ 	/**
+ 	 * Track the currently panel. Only allow a single panel to exist at a time.
+ 	 */
+ 	public static instance: VenusRobotUI | undefined;
+ 
+ 	public static readonly viewType = 'VenusRobotUI';
+ 	private _panel: vscode.WebviewPanel;
+ 	private static _extensionUri: vscode.Uri;
+ 	private _disposables: vscode.Disposable[] = [];
+ 	private static _uiState: UIState;
++	private _throttle = new ThrottledUpdate(() => this._update());
+ 
+ 
+ 	public static getInstance(): VenusRobotUI {
+ 		if (VenusRobotUI.instance) {
+ 			return VenusRobotUI.instance
+ 		} else {
+ 			VenusRobotUI.instance = new VenusRobotUI(undefined, VenusRobotUI._uiState)
+ 			return VenusRobotUI.instance
+ 		}
+ 	}
+@@ -39,24 +41,25 @@ export class VenusRobotUI {
+ 		if (extensionUri)
+ 			VenusRobotUI._extensionUri = extensionUri
+ 		if (uiState) {
+ 			VenusRobotUI._uiState = uiState;
+ 		} else {
+ 			VenusRobotUI._uiState = new UIState(new LedMatrix())
+ 		}
+ 	}
+ 
+ 	public dispose() {
++		this._throttle.dispose();
+ 		VenusRobotUI.instance = undefined;
+ 
+ 		// Clean up our resources
+-		this._panel.dispose();
++		this._panel?.dispose();
+ 
+ 		while (this._disposables.length) {
+ 			const x = this._disposables.pop();
+ 			if (x) {
+ 				x.dispose();
+ 			}
+ 		}
+ 	}
+ 
+ 	public show(column? : vscode.ViewColumn) {
+@@ -113,21 +116,21 @@ export class VenusRobotUI {
+ 						vscode.window.showErrorMessage(message.text);
+ 						return;
+ 				}
+ 			},
+ 			null,
+ 			this._disposables
+ 		);
+ 	}
+ 
+ 	private _update() {
+-		this._panel?.webview.postMessage({command: "loadState", uiState: VenusRobotUI._uiState})
++		this._panel?.webview.postMessage({command: "loadState", uiState: VenusRobotUI._uiState});
+ 	}
+ 
+ 	private _getHtmlForWebview(webview: vscode.Webview, ) {
+ 
+ 		const htmlPathOnDisk = vscode.Uri.joinPath(VenusRobotUI._extensionUri, '/src/robot/venusRobotUI.html');
+ 		var htmlpath = htmlPathOnDisk.fsPath;
+ 		var html = fs.readFileSync(htmlpath).toString();
+ 
+ 		const onDiskPath = vscode.Uri.joinPath(VenusRobotUI._extensionUri, '/src/robot/venusRobotUI.js');
+ 		const scriptSrc = webview.asWebviewUri(onDiskPath);
+@@ -138,29 +141,32 @@ export class VenusRobotUI {
+ 		html = html.replace('${styleSrc}', styleSrc.toString());
+ 
+ 		return html;
+ 	}
+ 
+ 	public ecall(id : number, params : any) : object {
+ 		if (id != 0x110) return {};
+ 		let row : number = params.a1;
+ 		let values : number = params.a2;
+ 		VenusRobotUI._uiState.getLedMatrix().setLedRow(row, values)
+-		if (this._panel?.visible) {
+-			this._panel.webview.postMessage({command: "setLedRow", row: row, values: values})
+-		}
++		this._throttle.schedule();
+ 		return {}
+ 	}
+ 
++	/** Sends the pending state now. */
++	public flush() {
++		this._throttle.flush();
++	}
++
+ 	public resetLedMatrix() {
+ 		VenusRobotUI._uiState.getLedMatrix().resetMatrix()
+-		this._update();
++		this._throttle.flush();
+ 	}
+ }
+ 
+ export class UIState {
+ 	private ledMatrix: LedMatrix
+ 
+ 	constructor(ledMatrix: LedMatrix){
+ 		this.ledMatrix = ledMatrix;
+ 	};
+ 
+diff --git a/src/sevensegboard/venusSevenSegBoardUI.ts b/src/sevensegboard/venusSevenSegBoardUI.ts
+index a98a6f8..f35ad85 100644
+--- a/src/sevensegboard/venusSevenSegBoardUI.ts
++++ b/src/sevensegboard/venusSevenSegBoardUI.ts
+@@ -1,27 +1,29 @@
+ import * as vscode from 'vscode'
+ import fs from 'fs'
++import { ThrottledUpdate } from '../throttledUpdate';
+ 
+ /**
+  * Manages cat coding webview panels
+  */
+ export class VenusSevenSegBoardUI {
+ 	/**
+ 	 * Track the currently panel. Only allow a single panel to exist at a time.
+ 	 */
+ 	public static instance: VenusSevenSegBoardUI | undefined;
+ 
+ 	public static readonly viewType = 'VenusSevenSegBoardUI';
+ 	private _panel: vscode.WebviewPanel;
+ 	private static _extensionUri: vscode.Uri;
+ 	private _disposables: vscode.Disposable[] = [];
+ 	private static _uiState: UIState;
++	private _throttle = new ThrottledUpdate(() => this._update());
+ 
+ 
+ 	public static getInstance(): VenusSevenSegBoardUI {
+ 		if (VenusSevenSegBoardUI.instance) {
+ 			return VenusSevenSegBoardUI.instance
+ 		} else {
+ 			VenusSevenSegBoardUI.instance = new VenusSevenSegBoardUI(undefined, VenusSevenSegBoardUI._uiState)
+ 			return VenusSevenSegBoardUI.instance
+ 		}
+ 	}
+@@ -40,24 +42,25 @@ export class VenusSevenSegBoardUI {
+ 			VenusSevenSegBoardUI._extensionUri = extensionUri;
+ 		}	
+ 		if (uiState) {
+ 			VenusSevenSegBoardUI._uiState = uiState;
+ 		} else {
+ 			VenusSevenSegBoardUI._uiState = new UIState();
+ 		}
+ 	}
+ 
+ 	public dispose() {
++		this._throttle.dispose();
+ 		VenusSevenSegBoardUI.instance = undefined;
+ 
+ 		// Clean up our resources
+-		this._panel.dispose();
++		this._panel?.dispose();
+ 
+ 		while (this._disposables.length) {
+ 			const x = this._disposables.pop();
+ 			if (x) {
+ 				x.dispose();
+ 			}
+ 		}
+ 	}
+ 
+ 	public show(column? : vscode.ViewColumn) {
+@@ -119,21 +122,21 @@ export class VenusSevenSegBoardUI {
+ 						this._update()
+ 						return;
+ 				}
+ 			},
+ 			null,
+ 			this._disposables
+ 		);
+ 	}
+ 
+ 	private _update() {
+-		this._panel.webview.postMessage({command: "loadState", uiState: VenusSevenSegBoardUI._uiState})
++		this._panel?.webview.postMessage({command: "loadState", uiState: VenusSevenSegBoardUI._uiState});
+ 	}
+ 
+ 	private _getHtmlForWebview(webview: vscode.Webview, ) {
+ 
+ 		const htmlPathOnDisk = vscode.Uri.joinPath(VenusSevenSegBoardUI._extensionUri, '/src/sevensegboard/venusSevenSegBoardUI.html');
+ 		var htmlpath = htmlPathOnDisk.fsPath;
+ 		var html = fs.readFileSync(htmlpath).toString();
+ 
+ 		const onDiskPath = vscode.Uri.joinPath(VenusSevenSegBoardUI._extensionUri, '/src/sevensegboard/venusSevenSegBoardUI.js');
+ 		const scriptSrc = webview.asWebviewUri(onDiskPath);
+@@ -157,23 +160,28 @@ export class VenusSevenSegBoardUI {
+ 			VenusSevenSegBoardUI._uiState.setLed(params.a1)
+ 		} else if (id == 0x122) {
+ 			var pressed : number = 0
+ 			if (VenusSevenSegBoardUI._uiState.getAndResetButtonPressed(0))
+ 				pressed |= 1
+ 			if (VenusSevenSegBoardUI._uiState.getAndResetButtonPressed(1))
+ 				pressed |= 2
+ 			result = { "a0": pressed }
+ 		}
+ 
+-		this._update()
++		this._throttle.schedule();
+ 		return result
+ 	}
++
++	/** Sends the pending state now. */
++	public flush() {
++		this._throttle.flush();
++	}
+ }
+ 
+ export class UIState {
+ 	private led : boolean[]
+ 	private sevenSegment0 : boolean[]
+ 	private sevenSegment1 : boolean[]
+ 	private buttonPressed : boolean[]
+ 
+ 	constructor(){
+ 		this.reset();
+diff --git a/src/test/suite/sevenSegBoard.test.ts b/src/test/suite/sevenSegBoard.test.ts
+new file mode 100644
+index 0000000..b096ac9
+--- /dev/null
++++ b/src/test/suite/sevenSegBoard.test.ts
+@@ -0,0 +1,30 @@
++import * as assert from 'assert';
++import * as vscode from 'vscode';
++import { UIState, VenusSevenSegBoardUI } from '../../sevensegboard/venusSevenSegBoardUI';
++import { VenusRobotUI } from '../../robot/venusRobotUI';
++
++suite('SevenSegBoard and Robot throttling', () => {
++  test('0x122 returns pressed buttons while updates are throttled', () => {
++    const state = new UIState();
++    const ui = VenusSevenSegBoardUI.createNewInstance(vscode.Uri.file('/'), state);
++    state.setButtonPressed(0);
++    for (let i = 0; i < 100; i++) { ui.ecall(0x120, { a1: i, a2: 0xFFFF }); }
++    assert.deepStrictEqual(ui.ecall(0x122, {}), { a0: 1 });
++    assert.deepStrictEqual(ui.ecall(0x122, {}), { a0: 0 });
++    ui.dispose();
++  });
++
++  test('seven segment flush exists and does not throw without a panel', () => {
++    const ui = VenusSevenSegBoardUI.createNewInstance(vscode.Uri.file('/'), new UIState());
++    ui.ecall(0x121, { a1: 1 });
++    assert.doesNotThrow(() => ui.flush());
++    ui.dispose();
++  });
++
++  test('robot flush exists and does not throw without a panel', () => {
++    const ui = VenusRobotUI.createNewInstance(vscode.Uri.file('/'));
++    ui.ecall(0x110, { a1: 0, a2: 5 });
++    assert.doesNotThrow(() => ui.flush());
++    ui.dispose();
++  });
++});

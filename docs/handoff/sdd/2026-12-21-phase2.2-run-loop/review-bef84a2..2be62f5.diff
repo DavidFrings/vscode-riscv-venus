@@ -1,0 +1,430 @@
+# Review package: bef84a2..HEAD
+
+## Commits
+2be62f5 perf: run programs in time slices, add maxInstructionsPerSecond
+
+## Files changed
+ CHANGELOG.md                   |  3 ++
+ package.json                   |  6 ++++
+ src/test/suite/runtime.test.ts | 70 ++++++++++++++++++++++++++++++++++++++++--
+ src/venusDebug.ts              |  1 +
+ src/venusRuntime.ts            | 39 ++++++++++++++++++-----
+ 5 files changed, 108 insertions(+), 11 deletions(-)
+
+## Diff
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 6f03199..2653770 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,10 +1,13 @@
++## Unreleased
++* Run programs much faster by default; new setting riscv-venus.maxInstructionsPerSecond restores the old pacing
++
+ ## 1.9.2
+ * Normalize all newlines in terminal output (#131)
+ * Fix build/release pipeline (Java 8 for Gradle, drop unavailable kotlinx-nodejs)
+ 
+ ## 1.9.1
+ * Add binary format to memory view
+ * Add option for selecting number of columns in memory
+ 
+ ## 1.9.0
+ * Better align controls in memory view
+diff --git a/package.json b/package.json
+index 91d8667..f93fd39 100644
+--- a/package.json
++++ b/package.json
+@@ -125,20 +125,26 @@
+ 				"riscv-venus.allowAccessBtnStackHeap": {
+ 					"type": "boolean",
+ 					"default": false,
+ 					"description": "Allow access between stack and heap?"
+ 				},
+ 				"riscv-venus.maxSteps": {
+ 					"type": "integer",
+ 					"default": -1,
+ 					"description": "Max number of steps (negative removes limit):"
+ 				},
++				"riscv-venus.maxInstructionsPerSecond": {
++					"type": "number",
++					"default": 0,
++					"minimum": 0,
++					"description": "Maximum number of instructions executed per second while running. 0 = as fast as possible. 10000 matches the pacing of earlier versions."
++				},
+ 				"riscv-venus.onlyShowUsedRegs": {
+ 					"type": "boolean",
+ 					"default": false,
+ 					"description": "Only show registers used during execution (experimental)"
+ 				}
+ 			}
+ 		},
+ 		"commands": [
+ 			{
+ 				"command": "riscv-venus.openAssembly",
+diff --git a/src/test/suite/runtime.test.ts b/src/test/suite/runtime.test.ts
+index f748163..04908ad 100644
+--- a/src/test/suite/runtime.test.ts
++++ b/src/test/suite/runtime.test.ts
+@@ -1,34 +1,36 @@
+ import * as assert from 'assert';
+ import * as fs from 'fs';
+ import * as os from 'os';
+ import * as path from 'path';
+ import type { VenusRuntime, VenusSettings as VenusSettingsType } from '../../venusRuntime';
+ 
+ // Loaded in suiteSetup, see loadVenus().
+ let simulator: typeof import('../../runtime/riscvSimulator');
+ let venusSettingsCtor: typeof import('../../venusRuntime').VenusSettings;
++let instructionsPerSlice: typeof import('../../venusRuntime').instructionsPerSlice;
+ let venusRuntimeCtor: typeof import('../../venusRuntime').VenusRuntime;
+ 
+ // The Venus driver schedules an init timer (5 ms) when first loaded and that timer throws a
+ // ClassCastException (no real DOM here). Left alone it fires during the test run and mocha reports
+ // "Uncaught error outside test suite". Absorb exactly that one error while we load it.
+ async function loadVenus() {
+   const listeners = process.listeners('uncaughtException');
+   process.removeAllListeners('uncaughtException');
+   const seen: Error[] = [];
+   const swallow = (e: Error) => { seen.push(e); };
+   process.on('uncaughtException', swallow);
+   try {
+     simulator = require('../../runtime/riscvSimulator');
+-    ({ VenusSettings: venusSettingsCtor, VenusRuntime: venusRuntimeCtor } = require('../../venusRuntime'));
+-    await new Promise(r => setTimeout(r, 100));
++    ({ VenusSettings: venusSettingsCtor, VenusRuntime: venusRuntimeCtor, instructionsPerSlice } = require('../../venusRuntime'));
++    // wait for the init-timer error (up to ~1 s); this Pi can be slow
++    for (let i = 0; i < 40 && seen.length === 0; i++) { await new Promise(r => setTimeout(r, 25)); }
+   } finally {
+     process.removeListener('uncaughtException', swallow);
+     listeners.forEach(l => process.on('uncaughtException', l));
+   }
+   const unexpected = seen.filter(e => !/ClassCastException/.test(String(e && (e as any).message || e) + String(e && e.constructor && e.constructor.name)));
+   assert.deepStrictEqual(unexpected, []);
+ }
+ 
+ // Inline instead of a data file: loadProgram writes a temp file anyway, and src/test stays out of the .vsix.
+ const CALLS = [
+@@ -44,38 +46,44 @@ const CALLS = [
+   '    jal ra, g',      // 10
+   '    lw ra, 0(sp)',   // 11
+   '    addi sp, sp, 4', // 12
+   '    ret',            // 13
+   'g:',                 // 14
+   '    ret',            // 15
+   'h:',                 // 16
+   '    ret',            // 17
+   ''].join('\n');
+ 
++let lastFile = '';
++
+ async function loadProgram(source: string, settings: Partial<VenusSettingsType> = {}): Promise<VenusRuntime> {
+   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'venus-')), 'test.s');
+   fs.writeFileSync(file, source);
++  lastFile = file;
+   const rt = new venusRuntimeCtor();
+   // the simulator settings are global, so always set mutableText explicitly
+   rt.assemble(file, 'test.s', Object.assign(new venusSettingsCtor(), { mutableText: false }, settings));
+   return rt;
+ }
+ 
+ function nextEvent(rt: VenusRuntime, ...names: string[]): Promise<string> {
+   return new Promise((resolve, reject) => {
+-    const timer = setTimeout(() => { off(); reject(new Error('timeout waiting for ' + names)); }, 10000);
++    const timer = setTimeout(() => { off(); reject(new Error('timeout waiting for ' + names)); }, 25000);
+     const handlers = names.map(n => [n, () => { off(); resolve(n); }] as const);
+     const off = () => { clearTimeout(timer); handlers.forEach(([n, h]) => rt.removeListener(n, h)); };
+     handlers.forEach(([n, h]) => rt.once(n, h));
+   });
+ }
+ 
++const LOOP = ['main:', '    li t0, 20000', 'loop:', '    addi t0, t0, -1', '    bne t0, x0, loop', '    li a0, 10', '    ecall', ''].join('\n');
++const ENDLESS = 'main:\n    j main\n';
++
+ const topLine = (rt: VenusRuntime) => rt.stack(0, 0).frames[0].line;
+ 
+ suite('VenusRuntime call stack', () => {
+   suiteSetup(async function () { this.timeout(30000); await loadVenus(); });
+ 
+   test('table basicCode equals disassembly for every instruction', async () => {
+     const rt = await loadProgram(CALLS);
+     const table = rt.getPcToAssemblyLine();
+     let checked = 0;
+     for (let i = 0; i < 200 && !simulator.driver.isFinished(); i++) {
+@@ -130,10 +138,66 @@ suite('VenusRuntime call stack', () => {
+       let n = 0;
+       driver.getCurrentInstruction = function (this: any, ...a: any[]) { n++; return orig.apply(this, a); };
+       try { rt.step(); } finally { driver.getCurrentInstruction = orig; }
+       return n;
+     };
+     assert.ok(await count(true) >= 1);
+     assert.strictEqual(await count(false), 0);
+   });
+ });
+ const EXPECTED: any[] = [[["addi x2 x2 -4",8],["jal x1 24",2]],[["sw x1 0(x2)",9],["jal x1 24",2]],[["jal x1 16",10],["jal x1 24",2]],[["jalr x0 x1 0",15],["jal x1 16",10],["jal x1 24",2]],[["lw x1 0(x2)",11],["jal x1 24",2]],[["addi x2 x2 4",12],["jal x1 24",2]],[["jalr x0 x1 0",13],["jal x1 24",2]],[["auipc x5 0",3]],[["addi x5 x5 48",3]],[["jalr x1 x5 0",4]],[["jalr x0 x1 0",17],["jalr x1 x5 0",4]],[["addi x10 x0 10",5]],[["ecall",6]],[["error",0]]];
++
++suite('VenusRuntime run loop', () => {
++  suiteSetup(async function () { this.timeout(30000); await loadVenus(); });
++
++  test('instructionsPerSlice', () => {
++    assert.strictEqual(instructionsPerSlice(0), Infinity);
++    assert.strictEqual(instructionsPerSlice(-5), Infinity);
++    assert.strictEqual(instructionsPerSlice(10000), 100);
++    assert.strictEqual(instructionsPerSlice(50), 1);
++    assert.strictEqual(instructionsPerSlice(250000), 2500);
++  });
++
++  test('unlimited run reaches end', async function () {
++    this.timeout(30000);
++    const rt = await loadProgram(LOOP, { maxInstructionsPerSecond: 0, maxSteps: -1 });
++    const done = nextEvent(rt, 'end');
++    rt.start(false);
++    assert.strictEqual(await done, 'end');
++  });
++
++  test('limited run reaches end', async function () {
++    this.timeout(30000);
++    const rt = await loadProgram(LOOP, { maxInstructionsPerSecond: 10000, maxSteps: -1 });
++    const done = nextEvent(rt, 'end');
++    rt.start(false);
++    assert.strictEqual(await done, 'end');
++  });
++
++  test('pause stops an unlimited run', async () => {
++    const rt = await loadProgram(ENDLESS, { maxInstructionsPerSecond: 0, maxSteps: -1 });
++    rt.start(false);
++    await new Promise(r => setTimeout(r, 200));
++    const paused = nextEvent(rt, 'stopOnStep');
++    rt.run();
++    assert.strictEqual(await paused, 'stopOnStep');
++  });
++
++  test('breakpoint in loop stops at it', async () => {
++    const rt = await loadProgram(LOOP, { maxInstructionsPerSecond: 0, maxSteps: -1 });
++    rt.setBreakPoint(lastFile, 4);
++    const hit = nextEvent(rt, 'stopOnBreakpoint', 'end');
++    rt.start(false);
++    assert.strictEqual(await hit, 'stopOnBreakpoint');
++    assert.strictEqual(topLine(rt), 4);
++  });
++
++  test('maxSteps still stops an endless loop', async function () {
++    this.timeout(30000);
++    const rt = await loadProgram(ENDLESS, { maxInstructionsPerSecond: 0, maxSteps: 5000 });
++    const done = nextEvent(rt, 'end', 'stopOnStep');
++    rt.start(false);
++    // the step-limit error ends the run via runEnd(), which reports a stop, as before
++    assert.strictEqual(await done, 'stopOnStep');
++    await loadProgram(ENDLESS, { maxSteps: -1 }); // simulator settings are global
++  });
++});
+diff --git a/src/venusDebug.ts b/src/venusDebug.ts
+index 74388a7..7f6daaf 100644
+--- a/src/venusDebug.ts
++++ b/src/venusDebug.ts
+@@ -862,15 +862,16 @@ export class VenusDebugSession extends LoggingDebugSession {
+ 	 */
+ 	private getSettings(): VenusSettings{
+ 		let simSettings: VenusSettings = new VenusSettings();
+ 
+ 		simSettings.alignedAddress = workspace.getConfiguration('riscv-venus').get('forceAlignedAddressing');
+ 		simSettings.mutableText = workspace.getConfiguration('riscv-venus').get('mutableText');
+ 		simSettings.ecallOnlyExit = workspace.getConfiguration('riscv-venus').get('ecallOnlyExit');
+ 		simSettings.setRegesOnInit = workspace.getConfiguration('riscv-venus').get('setRegesOnInit');
+ 		simSettings.allowAccessBtnStackHeap = workspace.getConfiguration('riscv-venus').get('allowAccessBtnStackHeap');
+ 		simSettings.maxSteps = workspace.getConfiguration('riscv-venus').get('maxSteps');
++		simSettings.maxInstructionsPerSecond = workspace.getConfiguration('riscv-venus').get('maxInstructionsPerSecond');
+ 		simSettings.onlyShowUsedRegs = workspace.getConfiguration('riscv-venus').get('onlyShowUsedRegs');
+ 
+ 		return simSettings;
+ 	}
+ }
+diff --git a/src/venusRuntime.ts b/src/venusRuntime.ts
+index 832ffbf..df1d533 100644
+--- a/src/venusRuntime.ts
++++ b/src/venusRuntime.ts
+@@ -18,26 +18,38 @@ export interface VenusBreakpoint {
+ 	line: number;
+ 	verified: boolean;
+ 	path: string;
+ }
+ 
+ export interface Register {
+ 	id: number;
+ 	value: number;
+ }
+ 
++/** Time one run slice may block the event loop. */
++export const SLICE_BUDGET_MS = 8;
++/** Pause between slices when maxInstructionsPerSecond is set. */
++export const LIMITED_PAUSE_MS = 10;
++const CLOCK_CHECK_INTERVAL = 64;
++
++/** Instructions per slice for an instructions-per-second limit (<= 0: unlimited). */
++export function instructionsPerSlice(limit: number): number {
++	return limit <= 0 ? Infinity : Math.max(1, Math.round(limit / 100));
++}
++
+ export class VenusSettings {
+ 	alignedAddress: boolean | undefined;
+     mutableText: boolean | undefined;
+     ecallOnlyExit: boolean | undefined;
+     setRegesOnInit: boolean | undefined;
+     maxSteps: number | undefined;
++    maxInstructionsPerSecond: number | undefined;
+     allowAccessBtnStackHeap: boolean | undefined;
+ 	onlyShowUsedRegs: boolean | undefined;
+ }
+ /**
+  * This interface holds the data that a AssemblyLine contains
+  */
+ export interface AssemblyLine {
+ 	pc: number;
+     mCode: number;
+ 	basicCode: string;
+@@ -85,20 +97,21 @@ export class VenusRuntime extends EventEmitter {
+ 	private _usedRegisters = new SortedSet();
+ 
+ 	private _maximumLineNumber = new Map<string, number>();
+ 
+ 	constructor() {
+ 		super();
+ 		VenusRenderer.getInstance().setRuntime(this);
+ 	}
+ 
+ 	private _stopAtBreakpoint = true;
++private _maxInstructionsPerSecond = 0;
+ 
+ 	private sourceLineToPc: Map<string, number[]> = new Map<string, number[]>();
+ 	private pcToAssemblyLine: Map<number, AssemblyLine> = new Map<number, AssemblyLine>();
+ 
+ 	/**
+ 	 * Start executing the given program.
+ 	 */
+ 	public start(stopOnEntry: boolean) {
+ 		if (stopOnEntry) {
+ 			this.updateStack();
+@@ -140,20 +153,23 @@ export class VenusRuntime extends EventEmitter {
+ 		}
+ 		if (settings.ecallOnlyExit !== undefined) {
+ 			simulator.driver.simSettings.ecallOnlyExit = settings.ecallOnlyExit;
+ 		}
+ 		if (settings.setRegesOnInit !== undefined) {
+ 			simulator.driver.simSettings.setRegesOnInit = settings.setRegesOnInit;
+ 		}
+ 		if (settings.maxSteps !== undefined) {
+ 			simulator.driver.simSettings.maxSteps = settings.maxSteps;
+ 		}
++		if (settings.maxInstructionsPerSecond !== undefined) {
++			this._maxInstructionsPerSecond = settings.maxInstructionsPerSecond;
++		}
+ 		if (settings.allowAccessBtnStackHeap !== undefined) {
+ 			simulator.driver.simSettings.allowAccessBtnStackHeap = settings.allowAccessBtnStackHeap;
+ 		}
+ 
+ 		if (settings.onlyShowUsedRegs !== undefined) {
+ 			this._onlyShowUsedRegs = settings.onlyShowUsedRegs;
+ 		}
+ 	}
+ 
+ 
+@@ -419,61 +435,65 @@ export class VenusRuntime extends EventEmitter {
+         simulator.driver.handleNotExitOver();
+ 		clearTimeout(simulator.driver.timer);
+ 		simulator.driver.timer = null;
+ 		this.sendEvent('end');
+ 	}
+ 
+ 	// In the following the run functions are declared
+ 	// The run operation is split into multiple functions because we can't block the Javascript event loop
+ 	// If we block the event loop the simulator can't respond
+ 
+-	static readonly _timeoutTime = 10;
+-	static readonly _timeoutCycles = 100;
++	/** Delay before the next slice: 0 when unlimited, a pause when throttled. */
++	private get sliceDelay(): number {
++		return this._maxInstructionsPerSecond > 0 ? LIMITED_PAUSE_MS : 0;
++	}
+ 
+ 	/** This starts a long running code sequence, for example when clickling continue in the UI */
+ 	public initiateRun(escapeCondition: EscapeCondidtion) {
+         if (simulator.driver.timer != null) {
+             this.runEnd();
+         } else {
+             try {
+ 				switch (escapeCondition) {
+ 					case EscapeCondidtion.continue:
+ 						this.runStep(); // walk past breakpoint
+-                		simulator.driver.timer = setTimeout(this.runStart.bind(this), VenusRuntime._timeoutTime, EscapeCondidtion.continue);
++                		simulator.driver.timer = setTimeout(this.runStart.bind(this), this.sliceDelay, EscapeCondidtion.continue);
+ 						break;
+ 					case EscapeCondidtion.stepOver:
+ 						let desiredStackDepth = this._functionStack.length; // Need to set desired stack depth before stepping. Stack size can change when stepping
+ 						this.runStep(); // walk past breakpoint
+-						simulator.driver.timer = setTimeout(this.runStart.bind(this), VenusRuntime._timeoutTime, EscapeCondidtion.stepOver, desiredStackDepth);
++						simulator.driver.timer = setTimeout(this.runStart.bind(this), this.sliceDelay, EscapeCondidtion.stepOver, desiredStackDepth);
+ 						break;
+ 					case EscapeCondidtion.stepOut:
+ 						let desStackDepth = this._functionStack.length - 1; // Need to set desired stack depth before stepping. Stack size can change when stepping
+ 						this.runStep(); // walk past breakpoint
+ 						if (desStackDepth <= 0) { // If we are in the main function we can't step out, we run with continue. TODO: Evaluate if this is the wanted behaviour
+-							simulator.driver.timer = setTimeout(this.runStart.bind(this), VenusRuntime._timeoutTime, EscapeCondidtion.continue);
++							simulator.driver.timer = setTimeout(this.runStart.bind(this), this.sliceDelay, EscapeCondidtion.continue);
+ 						} else {
+-							simulator.driver.timer = setTimeout(this.runStart.bind(this), VenusRuntime._timeoutTime, EscapeCondidtion.stepOut, desStackDepth);
++							simulator.driver.timer = setTimeout(this.runStart.bind(this), this.sliceDelay, EscapeCondidtion.stepOut, desStackDepth);
+ 						}
+ 						break;
+ 				}
+             } catch (e) {
+                 this.runEnd();
+                 simulator.driver.handleError("initiateRun", e);
+             }
+         }
+     }
+ 
+ 	/** Runs a long running code sequence. Timeouts from time to time to not block the event loop */
+ 	private runStart(escapeCondition: EscapeCondidtion, wantedStackDepth?: number) {
+         try {
+             var cycles = 0;
+-            while (cycles < VenusRuntime._timeoutCycles) {
++            const maxCycles = instructionsPerSlice(this._maxInstructionsPerSecond);
++            const sliceStart = performance.now();
++            while (cycles < maxCycles) {
+                 switch (escapeCondition) {
+ 					case EscapeCondidtion.continue:
+ 						if (simulator.driver.sim.isDone() || (simulator.driver.sim.atBreakpoint() && this._stopAtBreakpoint)) {
+ 							simulator.driver.exitcodecheck();
+ 							this.runEnd();
+ 							return;
+ 						}
+ 						break;
+ 					case EscapeCondidtion.stepOver:
+ 						if (simulator.driver.isFinished() || (this._functionStack.length <= wantedStackDepth!)) {
+@@ -487,23 +507,26 @@ export class VenusRuntime extends EventEmitter {
+ 							simulator.driver.exitcodecheck();
+ 							this.runEnd();
+ 							return;
+ 						}
+ 						break;
+                 }
+ 
+                 simulator.driver.handleNotExitOver();
+                 this.runStep();
+                 cycles++;
++                if (cycles % CLOCK_CHECK_INTERVAL === 0 && performance.now() - sliceStart >= SLICE_BUDGET_MS) {
++                    break;
++                }
+             }
+ 
+-            simulator.driver.timer = setTimeout(this.runStart.bind(this), VenusRuntime._timeoutTime, escapeCondition, wantedStackDepth);
++            simulator.driver.timer = setTimeout(this.runStart.bind(this), this.sliceDelay, escapeCondition, wantedStackDepth);
+         } catch (e) {
+             this.runEnd();
+             simulator.driver.handleError("RunStart", e);
+         }
+     }
+ 
+ 	/** Ends a long running code sequence*/
+     private runEnd() {
+         simulator.driver.handleNotExitOver();
+ 		clearTimeout(simulator.driver.timer);

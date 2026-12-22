@@ -1,0 +1,124 @@
+# Review package: aa2194c..HEAD
+
+## Commits
+56ad509 fix: flush view updates when execution stops
+
+## Files changed
+ CHANGELOG.md      |  3 +++
+ src/venusDebug.ts | 13 +++++++++++++
+ 2 files changed, 16 insertions(+)
+
+## Diff
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 6f03199..23a92e3 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,10 +1,13 @@
++## Unreleased
++* Fix freeze when writing the LED matrix in a loop by throttling view updates (#107)
++
+ ## 1.9.2
+ * Normalize all newlines in terminal output (#131)
+ * Fix build/release pipeline (Java 8 for Gradle, drop unavailable kotlinx-nodejs)
+ 
+ ## 1.9.1
+ * Add binary format to memory view
+ * Add option for selecting number of columns in memory
+ 
+ ## 1.9.0
+ * Better align controls in memory view
+diff --git a/src/venusDebug.ts b/src/venusDebug.ts
+index 4c399ad..67e66c7 100644
+--- a/src/venusDebug.ts
++++ b/src/venusDebug.ts
+@@ -117,35 +117,40 @@ export class VenusDebugSession extends LoggingDebugSession {
+ 		this._runtime = new VenusRuntime();
+ 
+ 		workspace.onDidChangeConfiguration(e => {
+ 			if (e != null) {
+ 				this.sendEvent(new StoppedEvent('settings changed', VenusDebugSession._threadId));
+ 			}
+ 		});
+ 		// setup event handlers
+ 		// Can listen to this events with DebugAdapterTracker: https://code.visualstudio.com/api/references/vscode-api#DebugAdapterTracker
+ 		this._runtime.on('stopOnEntry', () => {
++			this.flushViews();
+ 			this.updateAssemblyViewDecorator();
+ 			this.sendEvent(new StoppedEvent('entry', VenusDebugSession._threadId));
+ 		});
+ 		this._runtime.on('stopOnStep', () => {
++			this.flushViews();
+ 			this.updateAssemblyViewDecorator();
+ 			this.sendEvent(new StoppedEvent('step', VenusDebugSession._threadId));
+ 		});
+ 		this._runtime.on('stopOnBreakpoint', () => {
++			this.flushViews();
+ 			this.updateAssemblyViewDecorator();
+ 			this.sendEvent(new StoppedEvent('breakpoint', VenusDebugSession._threadId));
+ 		});
+ 		this._runtime.on('stopOnDataBreakpoint', () => {
++			this.flushViews();
+ 			this.sendEvent(new StoppedEvent('data breakpoint', VenusDebugSession._threadId));
+ 		});
+ 		this._runtime.on('stopOnException', () => {
++			this.flushViews();
+ 			this.sendEvent(new StoppedEvent('exception', VenusDebugSession._threadId));
+ 		});
+ 		this._runtime.on('breakpointValidated', (bp: VenusBreakpoint) => {
+ 			this.sendEvent(new BreakpointEvent('changed', <DebugProtocol.Breakpoint>{ verified: bp.verified, id: bp.id }));
+ 		});
+ 		this._runtime.on('continue', () => {
+ 			this.sendEvent(new ContinuedEvent(VenusDebugSession._threadId, true));
+ 		});
+ 		this._runtime.on('output', (text, filePath, line, column) => {
+ 			const e: DebugProtocol.OutputEvent = new OutputEvent(`${text}\n`);
+@@ -154,20 +159,21 @@ export class VenusDebugSession extends LoggingDebugSession {
+ 				e.body.group = text;
+ 				e.body.output = `group-${text}\n`;
+ 			}
+ 
+ 			e.body.source = this.createSource(filePath);
+ 			e.body.line = this.convertDebuggerLineToClient(line);
+ 			e.body.column = this.convertDebuggerColumnToClient(column);
+ 			this.sendEvent(e);
+ 		});
+ 		this._runtime.on('end', () => {
++			this.flushViews();
+ 			this.sendEvent(new TerminatedEvent());
+ 		});
+ 	}
+ 
+ 	/**
+ 	 * The 'initialize' request is the first request called by the frontend
+ 	 * to interrogate the features the debug adapter provides.
+ 	 * https://microsoft.github.io/debug-adapter-protocol/specification
+ 	 */
+ 	protected initializeRequest(response: DebugProtocol.InitializeResponse, args: DebugProtocol.InitializeRequestArguments): void {
+@@ -678,20 +684,27 @@ export class VenusDebugSession extends LoggingDebugSession {
+ 		
+ 		this.sendResponse(response);
+ 	}
+ 
+ 	//---- helpers
+ 
+ 	private createSource(filePath: string): Source {
+ 		return new Source(basename(filePath), this.convertDebuggerPathToClient(filePath), undefined, undefined, 'venus-adapter-data');
+ 	}
+ 
++	/** Sends any throttled view updates now, so views are current whenever execution stops. */
++	private flushViews(): void {
++		VenusLedMatrixUI.getInstance().flush();
++		VenusSevenSegBoardUI.getInstance().flush();
++		VenusRobotUI.getInstance().flush();
++	}
++
+ 	private async resetViews() {
+ 		VenusLedMatrixUI.getInstance().resetLedMatrix();
+ 		MemoryUI.getInstance().resetMemory();
+ 		VenusRobotUI.getInstance().resetLedMatrix();
+ 		AssemblyView.getInstance().updateDisassemblyView(this._runtime, false);
+ 	}
+ 
+ 	/** Opens the view given in "view". The paremeter view maps to the view launch paramter in package.json
+ 	 * TODO: Make the ViewColumn an option.
+ 	*/

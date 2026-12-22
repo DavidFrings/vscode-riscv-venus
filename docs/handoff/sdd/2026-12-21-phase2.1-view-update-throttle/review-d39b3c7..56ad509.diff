@@ -1,0 +1,879 @@
+# Review package: d39b3c7..HEAD
+
+## Commits
+56ad509 fix: flush view updates when execution stops
+aa2194c fix: send view state on reset
+2726cb5 fix: throttle seven segment and robot view updates
+5fbfe20 fix: throttle led matrix updates and send packed colors (#107)
+df9ff94 fix: add throttled update helper for views
+
+## Files changed
+ CHANGELOG.md                              |  3 ++
+ src/ledmatrix/venusLedMatrixUI.js         | 14 ++++---
+ src/ledmatrix/venusLedMatrixUI.ts         | 63 +++++++++++++------------------
+ src/robot/venusRobotUI.ts                 | 19 +++++++---
+ src/sevensegboard/venusSevenSegBoardUI.ts | 14 +++++--
+ src/test/suite/ledMatrix.test.ts          | 56 +++++++++++++++++++++++++++
+ src/test/suite/sevenSegBoard.test.ts      | 39 +++++++++++++++++++
+ src/test/suite/throttledUpdate.test.ts    | 55 +++++++++++++++++++++++++++
+ src/throttledUpdate.ts                    | 28 ++++++++++++++
+ src/venusDebug.ts                         | 15 +++++++-
+ 10 files changed, 254 insertions(+), 52 deletions(-)
+
+## Diff
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 6f03199..23a92e3 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,10 +1,13 @@
++## Unreleased
++* Fix freeze when writing the LED matrix in a loop by throttling view updates (#107)
++
+ ## 1.9.2
+ * Normalize all newlines in terminal output (#131)
+ * Fix build/release pipeline (Java 8 for Gradle, drop unavailable kotlinx-nodejs)
+ 
+ ## 1.9.1
+ * Add binary format to memory view
+ * Add option for selecting number of columns in memory
+ 
+ ## 1.9.0
+ * Better align controls in memory view
+diff --git a/src/ledmatrix/venusLedMatrixUI.js b/src/ledmatrix/venusLedMatrixUI.js
+index 8eafa30..8166ba3 100644
+--- a/src/ledmatrix/venusLedMatrixUI.js
++++ b/src/ledmatrix/venusLedMatrixUI.js
+@@ -10,39 +10,42 @@ class LedMatrix {
+ 	 * @param {SVGElement} svg The svg to draw on
+ 	 */
+ 	constructor(xCount, yCount, size, margin, lineWidth, svg) {
+ 		this.xCount = xCount;
+ 		this.yCount = yCount;
+ 		this.margin = margin;
+ 		this.size = size;
+ 		this.lineWidth = lineWidth;
+ 		this.svg = svg;
+ 		this.led = [];
++		this.colors = [];
+ 		this.createMatrix();
+ 	}
+ 
+ 	createMatrix() {
+ 
+ 		var stepWidth = this.size * 2 + this.margin;
+ 
+ 		this.svg.setAttribute("width", `100%`);
+ 		this.svg.setAttribute("viewBox", `0 0 ${stepWidth * (this.xCount + 1)} ${stepWidth * (this.yCount + 1)}`);
+ 
+ 		for (let x = 0; x < this.xCount; x++) {
+ 			this.led[x] = [];
++			this.colors[x] = [];
+ 			for (let y = 0; y < this.yCount; y++) {
+ 				var led = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+ 				this.led[x][y] = led;
+ 				led.setAttribute("cx", stepWidth*x + stepWidth);
+ 				led.setAttribute("cy", stepWidth*y + stepWidth);
+ 				led.setAttribute("r", this.size);
+ 				led.setAttribute("fill", LedMatrix.offColor);
++				this.colors[x][y] = LedMatrix.offColor;
+ 				this.svg.appendChild(led);
+ 			}
+ 		}
+ 	}
+ 
+ 	resetLeds() {
+ 		for (let x = 0; x < this.xCount; x++) {
+ 			for (let y = 0; y < this.yCount; y++) {
+ 				this.setLed(x, y, LedMatrix.offColor);
+ 			}
+@@ -68,34 +71,38 @@ class LedMatrix {
+ 		let ledState = matrix.ledState;
+ 
+ 		if (reset) {
+ 			this.clear();
+ 			this.createMatrix();
+ 		}
+ 
+ 		for (let x = 0; x < this.xCount; x++) {
+ 			for (let y = 0; y < this.yCount; y++) {
+ 				let color = ledState[x + y * this.xCount];
+-				this.setLed(x, y, `rgb(${color.red}, ${color.green}, ${color.blue})`);
++				this.setLed(x, y, '#' + color.toString(16).padStart(6, '0'));
+ 			}
+ 		}
+ 	}
+ 	/**
+ 	 *
+ 	 * @param {number} x
+ 	 * @param {number} y
+-	 * @param {Color} color rgb string: rgb(155, 255, 0)
++	 * @param {string} color CSS color, e.g. #9bff00
+ 	 */
+ 	setLed(x, y, color) {
+ 		if (x >= this.xCount || y >= this.yCount) {
+ 			return;
+ 		}
++		if (this.colors[x][y] === color) {
++			return;
++		}
++		this.colors[x][y] = color;
+ 		this.led[x][y].setAttribute("fill", color);
+ 	}
+ }
+ 
+ function resizeMatrix() {
+ 	ledDiv.style.width = `${ledSlider.value}%`;
+ 	ledDiv.style.height = `${ledSlider.value}%`;
+ };
+ 
+ var svg_element = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+@@ -110,16 +117,13 @@ ledSlider.oninput = resizeMatrix;
+ // Handle the message inside the webview
+ window.addEventListener('message', event => {
+ 
+ 	const message = event.data; // The JSON data our extension sent
+ 
+ 	switch (message.command) {
+ 		case 'loadState':
+ 			let state = message.uiState;
+ 			ledMatrix.drawFromState(state);
+ 			break;
+-		case 'setLed':
+-			ledMatrix.setLed(message.x, message.y, `rgb(${message.color.red}, ${message.color.green}, ${message.color.blue})`);
+-			break;
+ 	}
+ });
+ 
+diff --git a/src/ledmatrix/venusLedMatrixUI.ts b/src/ledmatrix/venusLedMatrixUI.ts
+index 078260b..0364fb8 100644
+--- a/src/ledmatrix/venusLedMatrixUI.ts
++++ b/src/ledmatrix/venusLedMatrixUI.ts
+@@ -1,27 +1,29 @@
+ import * as vscode from 'vscode'
+ import fs from 'fs'
++import { ThrottledUpdate } from '../throttledUpdate'
+ 
+ /**
+  * Manages a LED Matrix
+  */
+ export class VenusLedMatrixUI {
+ 	/**
+ 	 * Track the currently panel. Only allow a single panel to exist at a time.
+ 	 */
+ 	public static instance: VenusLedMatrixUI | undefined;
+ 
+ 	public static readonly viewType = 'VenusLedMatrixUI';
+ 	private _panel: vscode.WebviewPanel;
+ 	private static _extensionUri: vscode.Uri;
+ 	private _disposables: vscode.Disposable[] = [];
+ 	private static _uiState: UIState;
++	private _throttle = new ThrottledUpdate(() => this._update());
+ 
+ 
+ 	public static getInstance(): VenusLedMatrixUI {
+ 		if (VenusLedMatrixUI.instance) {
+ 			return VenusLedMatrixUI.instance
+ 		} else {
+ 			VenusLedMatrixUI.instance = new VenusLedMatrixUI(undefined, VenusLedMatrixUI._uiState)
+ 			return VenusLedMatrixUI.instance
+ 		}
+ 	}
+@@ -41,20 +43,21 @@ export class VenusLedMatrixUI {
+ 		if (extensionUri)
+ 			VenusLedMatrixUI._extensionUri = extensionUri
+ 		if (uiState) {
+ 			VenusLedMatrixUI._uiState = uiState;
+ 		} else {
+ 			VenusLedMatrixUI._uiState = new UIState(new LedMatrix(10, 10))
+ 		}
+ 	}
+ 
+ 	public dispose() {
++		this._throttle.dispose();
+ 		VenusLedMatrixUI.instance = undefined;
+ 
+ 		// Clean up our resources
+ 		if (this._panel != null) {
+ 			this._panel.dispose();
+ 		}
+ 
+ 		while (this._disposables.length) {
+ 			const x = this._disposables.pop();
+ 			if (x) {
+@@ -139,97 +142,83 @@ export class VenusLedMatrixUI {
+ 
+ 		const stylePath = vscode.Uri.joinPath(VenusLedMatrixUI._extensionUri, '/src/ledmatrix/venusLedMatrixUI.css');
+ 		const styleSrc = webview.asWebviewUri(stylePath);
+ 		html = html.replace('${styleSrc}', styleSrc.toString());
+ 
+ 		return html;
+ 	}
+ 
+ 	public ecall(id: number, params: any) : object {
+ 		if (id == 0x100) {
+-			let x = (params.a1 >> 16) & 0xFFFF
++			let x = (params.a1 >>> 16) & 0xFFFF
+ 			let y = params.a1 & 0xFFFF
+-			let red = (params.a2 >> 16) & 0xFF
+-			let green = (params.a2 >> 8) & 0xFF
+-			let blue = params.a2 & 0xFF
+-
+-			var color = new Color(red, green, blue)
+-
+-			VenusLedMatrixUI._uiState.getLedMatrix().setLed(x, y, color)
++			VenusLedMatrixUI._uiState.getLedMatrix().setLed(x, y, params.a2 & 0xFFFFFF)
+ 		} else if (id == 0x101) {
+-			let red = (params.a1 >> 16) & 0xFF
+-			let green = (params.a1 >> 8) & 0xFF
+-			let blue = params.a1 & 0xFF
+-
+-			var color = new Color(red, green, blue)
+-
+-			VenusLedMatrixUI._uiState.getLedMatrix().setAllLed(color)
++			VenusLedMatrixUI._uiState.getLedMatrix().setAllLed(params.a1 & 0xFFFFFF)
+ 		}
+ 
+-		this._update()
++		this._throttle.schedule()
+ 
+ 		return {}
+ 	}
+ 
++	/** Sends the pending state now. */
++	public flush() {
++		this._throttle.flush();
++	}
++
+ 	public resetLedMatrix() {
+ 		VenusLedMatrixUI._uiState.getLedMatrix().resetMatrix();
+-		this._update();
++		this._throttle.schedule();
++		this._throttle.flush();
+ 	}
+ }
+ 
+ export class UIState {
+ 	private ledMatrix: LedMatrix
+ 
+ 	constructor(ledMatrix: LedMatrix){
+ 		this.ledMatrix = ledMatrix;
+ 	};
+ 
+ 	public getLedMatrix(): LedMatrix {
+ 		return this.ledMatrix
+ 	}
+ }
+ 
+ export class LedMatrix {
+-	private ledState: Color[]
++	/** Packed colors, 0xRRGGBB */
++	private ledState: number[]
+ 	readonly xCount: number
+ 	readonly yCount: number
+ 
+-	setLed(x: number, y: number, color: Color) {
+-		if ((x + y*this.xCount) < this.ledState.length){
++	setLed(x: number, y: number, color: number) {
++		if (x < this.xCount && y < this.yCount) {
+ 			this.ledState[x + y*this.xCount] = color
+ 		}
+ 	}
+ 
+-	setAllLed(color: Color) {
+-		this.ledState = Array<Color>(this.xCount * this.yCount).fill(color)
++	getLed(x: number, y: number): number {
++		return this.ledState[x + y*this.xCount]
++	}
++
++	setAllLed(color: number) {
++		this.ledState = Array<number>(this.xCount * this.yCount).fill(color)
+ 	}
+ 
+ 	resetMatrix() {
+-		this.ledState = Array<Color>(this.xCount * this.yCount).fill(new Color(0,0,0))
++		this.setAllLed(0)
+ 	}
+ 
+ 	/** The length of the led state needs to be xSize * ySize.
+ 	 * Otherwise the leds are initialized as all off/black.
+ 	 */
+-	constructor(xSize: number, ySize: number, ledState?: Color[]){
++	constructor(xSize: number, ySize: number, ledState?: number[]){
+ 		this.xCount = xSize;
+ 		this.yCount = ySize;
+ 		if (ledState == null || ledState.length != (xSize * ySize)) {
+ 			this.resetMatrix();
+ 		} else {
+ 			this.ledState = ledState;
+ 		}
+ 	};
+ }
+-
+-export class Color {
+-
+-	readonly red: number;
+-	readonly green: number;
+-	readonly blue: number;
+-
+-	constructor(red: number, green: number, blue: number) {
+-		this.red = (red > 255) ? 255 : red;
+-		this.green = (green > 255) ? 255 : green;
+-		this.blue = (blue > 255) ? 255 : blue;
+-	}
+-}
+diff --git a/src/robot/venusRobotUI.ts b/src/robot/venusRobotUI.ts
+index dd01ae9..9e9f8c7 100644
+--- a/src/robot/venusRobotUI.ts
++++ b/src/robot/venusRobotUI.ts
+@@ -1,27 +1,29 @@
+ import * as vscode from 'vscode'
+ import fs from 'fs'
++import { ThrottledUpdate } from '../throttledUpdate';
+ 
+ /**
+  * Manages cat coding webview panels
+  */
+ export class VenusRobotUI {
+ 	/**
+ 	 * Track the currently panel. Only allow a single panel to exist at a time.
+ 	 */
+ 	public static instance: VenusRobotUI | undefined;
+ 
+ 	public static readonly viewType = 'VenusRobotUI';
+ 	private _panel: vscode.WebviewPanel;
+ 	private static _extensionUri: vscode.Uri;
+ 	private _disposables: vscode.Disposable[] = [];
+ 	private static _uiState: UIState;
++	private _throttle = new ThrottledUpdate(() => this._update());
+ 
+ 
+ 	public static getInstance(): VenusRobotUI {
+ 		if (VenusRobotUI.instance) {
+ 			return VenusRobotUI.instance
+ 		} else {
+ 			VenusRobotUI.instance = new VenusRobotUI(undefined, VenusRobotUI._uiState)
+ 			return VenusRobotUI.instance
+ 		}
+ 	}
+@@ -39,24 +41,25 @@ export class VenusRobotUI {
+ 		if (extensionUri)
+ 			VenusRobotUI._extensionUri = extensionUri
+ 		if (uiState) {
+ 			VenusRobotUI._uiState = uiState;
+ 		} else {
+ 			VenusRobotUI._uiState = new UIState(new LedMatrix())
+ 		}
+ 	}
+ 
+ 	public dispose() {
++		this._throttle.dispose();
+ 		VenusRobotUI.instance = undefined;
+ 
+ 		// Clean up our resources
+-		this._panel.dispose();
++		this._panel?.dispose();
+ 
+ 		while (this._disposables.length) {
+ 			const x = this._disposables.pop();
+ 			if (x) {
+ 				x.dispose();
+ 			}
+ 		}
+ 	}
+ 
+ 	public show(column? : vscode.ViewColumn) {
+@@ -113,21 +116,21 @@ export class VenusRobotUI {
+ 						vscode.window.showErrorMessage(message.text);
+ 						return;
+ 				}
+ 			},
+ 			null,
+ 			this._disposables
+ 		);
+ 	}
+ 
+ 	private _update() {
+-		this._panel?.webview.postMessage({command: "loadState", uiState: VenusRobotUI._uiState})
++		this._panel?.webview.postMessage({command: "loadState", uiState: VenusRobotUI._uiState});
+ 	}
+ 
+ 	private _getHtmlForWebview(webview: vscode.Webview, ) {
+ 
+ 		const htmlPathOnDisk = vscode.Uri.joinPath(VenusRobotUI._extensionUri, '/src/robot/venusRobotUI.html');
+ 		var htmlpath = htmlPathOnDisk.fsPath;
+ 		var html = fs.readFileSync(htmlpath).toString();
+ 
+ 		const onDiskPath = vscode.Uri.joinPath(VenusRobotUI._extensionUri, '/src/robot/venusRobotUI.js');
+ 		const scriptSrc = webview.asWebviewUri(onDiskPath);
+@@ -138,29 +141,33 @@ export class VenusRobotUI {
+ 		html = html.replace('${styleSrc}', styleSrc.toString());
+ 
+ 		return html;
+ 	}
+ 
+ 	public ecall(id : number, params : any) : object {
+ 		if (id != 0x110) return {};
+ 		let row : number = params.a1;
+ 		let values : number = params.a2;
+ 		VenusRobotUI._uiState.getLedMatrix().setLedRow(row, values)
+-		if (this._panel?.visible) {
+-			this._panel.webview.postMessage({command: "setLedRow", row: row, values: values})
+-		}
++		this._throttle.schedule();
+ 		return {}
+ 	}
+ 
++	/** Sends the pending state now. */
++	public flush() {
++		this._throttle.flush();
++	}
++
+ 	public resetLedMatrix() {
+ 		VenusRobotUI._uiState.getLedMatrix().resetMatrix()
+-		this._update();
++		this._throttle.schedule();
++		this._throttle.flush();
+ 	}
+ }
+ 
+ export class UIState {
+ 	private ledMatrix: LedMatrix
+ 
+ 	constructor(ledMatrix: LedMatrix){
+ 		this.ledMatrix = ledMatrix;
+ 	};
+ 
+diff --git a/src/sevensegboard/venusSevenSegBoardUI.ts b/src/sevensegboard/venusSevenSegBoardUI.ts
+index a98a6f8..f35ad85 100644
+--- a/src/sevensegboard/venusSevenSegBoardUI.ts
++++ b/src/sevensegboard/venusSevenSegBoardUI.ts
+@@ -1,27 +1,29 @@
+ import * as vscode from 'vscode'
+ import fs from 'fs'
++import { ThrottledUpdate } from '../throttledUpdate';
+ 
+ /**
+  * Manages cat coding webview panels
+  */
+ export class VenusSevenSegBoardUI {
+ 	/**
+ 	 * Track the currently panel. Only allow a single panel to exist at a time.
+ 	 */
+ 	public static instance: VenusSevenSegBoardUI | undefined;
+ 
+ 	public static readonly viewType = 'VenusSevenSegBoardUI';
+ 	private _panel: vscode.WebviewPanel;
+ 	private static _extensionUri: vscode.Uri;
+ 	private _disposables: vscode.Disposable[] = [];
+ 	private static _uiState: UIState;
++	private _throttle = new ThrottledUpdate(() => this._update());
+ 
+ 
+ 	public static getInstance(): VenusSevenSegBoardUI {
+ 		if (VenusSevenSegBoardUI.instance) {
+ 			return VenusSevenSegBoardUI.instance
+ 		} else {
+ 			VenusSevenSegBoardUI.instance = new VenusSevenSegBoardUI(undefined, VenusSevenSegBoardUI._uiState)
+ 			return VenusSevenSegBoardUI.instance
+ 		}
+ 	}
+@@ -40,24 +42,25 @@ export class VenusSevenSegBoardUI {
+ 			VenusSevenSegBoardUI._extensionUri = extensionUri;
+ 		}	
+ 		if (uiState) {
+ 			VenusSevenSegBoardUI._uiState = uiState;
+ 		} else {
+ 			VenusSevenSegBoardUI._uiState = new UIState();
+ 		}
+ 	}
+ 
+ 	public dispose() {
++		this._throttle.dispose();
+ 		VenusSevenSegBoardUI.instance = undefined;
+ 
+ 		// Clean up our resources
+-		this._panel.dispose();
++		this._panel?.dispose();
+ 
+ 		while (this._disposables.length) {
+ 			const x = this._disposables.pop();
+ 			if (x) {
+ 				x.dispose();
+ 			}
+ 		}
+ 	}
+ 
+ 	public show(column? : vscode.ViewColumn) {
+@@ -119,21 +122,21 @@ export class VenusSevenSegBoardUI {
+ 						this._update()
+ 						return;
+ 				}
+ 			},
+ 			null,
+ 			this._disposables
+ 		);
+ 	}
+ 
+ 	private _update() {
+-		this._panel.webview.postMessage({command: "loadState", uiState: VenusSevenSegBoardUI._uiState})
++		this._panel?.webview.postMessage({command: "loadState", uiState: VenusSevenSegBoardUI._uiState});
+ 	}
+ 
+ 	private _getHtmlForWebview(webview: vscode.Webview, ) {
+ 
+ 		const htmlPathOnDisk = vscode.Uri.joinPath(VenusSevenSegBoardUI._extensionUri, '/src/sevensegboard/venusSevenSegBoardUI.html');
+ 		var htmlpath = htmlPathOnDisk.fsPath;
+ 		var html = fs.readFileSync(htmlpath).toString();
+ 
+ 		const onDiskPath = vscode.Uri.joinPath(VenusSevenSegBoardUI._extensionUri, '/src/sevensegboard/venusSevenSegBoardUI.js');
+ 		const scriptSrc = webview.asWebviewUri(onDiskPath);
+@@ -157,23 +160,28 @@ export class VenusSevenSegBoardUI {
+ 			VenusSevenSegBoardUI._uiState.setLed(params.a1)
+ 		} else if (id == 0x122) {
+ 			var pressed : number = 0
+ 			if (VenusSevenSegBoardUI._uiState.getAndResetButtonPressed(0))
+ 				pressed |= 1
+ 			if (VenusSevenSegBoardUI._uiState.getAndResetButtonPressed(1))
+ 				pressed |= 2
+ 			result = { "a0": pressed }
+ 		}
+ 
+-		this._update()
++		this._throttle.schedule();
+ 		return result
+ 	}
++
++	/** Sends the pending state now. */
++	public flush() {
++		this._throttle.flush();
++	}
+ }
+ 
+ export class UIState {
+ 	private led : boolean[]
+ 	private sevenSegment0 : boolean[]
+ 	private sevenSegment1 : boolean[]
+ 	private buttonPressed : boolean[]
+ 
+ 	constructor(){
+ 		this.reset();
+diff --git a/src/test/suite/ledMatrix.test.ts b/src/test/suite/ledMatrix.test.ts
+new file mode 100644
+index 0000000..3c98c55
+--- /dev/null
++++ b/src/test/suite/ledMatrix.test.ts
+@@ -0,0 +1,56 @@
++import * as assert from 'assert';
++import { LedMatrix, UIState, VenusLedMatrixUI } from '../../ledmatrix/venusLedMatrixUI';
++
++function newUi(m = new LedMatrix(10, 10)) {
++  return { m, ui: VenusLedMatrixUI.createNewInstance(undefined, new UIState(m)) };
++}
++
++suite('LedMatrix', () => {
++  test('ecall 0x100 stores packed color at x,y', () => {
++    const { m, ui } = newUi();
++    ui.ecall(0x100, { a1: (2 << 16) | 3, a2: 0x12345678 });
++    assert.strictEqual(m.getLed(2, 3), 0x345678);
++    ui.dispose();
++  });
++
++  test('ecall 0x101 fills all', () => {
++    const { m, ui } = newUi();
++    ui.ecall(0x101, { a1: 0xFF00FF });
++    for (let x = 0; x < 10; x++) { for (let y = 0; y < 10; y++) { assert.strictEqual(m.getLed(x, y), 0xFF00FF); } }
++    ui.dispose();
++  });
++
++  test('reset sets all LEDs to 0', () => {
++    const { m, ui } = newUi();
++    ui.ecall(0x101, { a1: 0xFF00FF });
++    ui.resetLedMatrix();
++    for (let x = 0; x < 10; x++) { for (let y = 0; y < 10; y++) { assert.strictEqual(m.getLed(x, y), 0); } }
++    ui.dispose();
++  });
++
++  test('out-of-range x,y is ignored', () => {
++    const { m, ui } = newUi();
++    ui.ecall(0x100, { a1: (10 << 16) | 0, a2: 0xFFFFFF });
++    ui.ecall(0x100, { a1: (0 << 16) | 10, a2: 0xFFFFFF });
++    ui.ecall(0x100, { a1: (0xFFFF << 16) | 0xFFFF, a2: 0xFFFFFF });
++    for (let x = 0; x < 10; x++) { for (let y = 0; y < 10; y++) { assert.strictEqual(m.getLed(x, y), 0); } }
++    ui.dispose();
++  });
++
++  test('flush after createNewInstance does not throw', () => {
++    const { ui } = newUi();
++    ui.ecall(0x101, { a1: 1 });
++    newUi();
++    assert.doesNotThrow(() => ui.flush());
++    VenusLedMatrixUI.instance?.dispose();
++  });
++
++  test('resetLedMatrix sends the cleared state immediately', () => {
++    const { ui } = newUi();
++    let sent = 0;
++    (ui as any)._update = () => { sent++; };
++    ui.resetLedMatrix();
++    assert.strictEqual(sent, 1);
++    ui.dispose();
++  });
++});
+diff --git a/src/test/suite/sevenSegBoard.test.ts b/src/test/suite/sevenSegBoard.test.ts
+new file mode 100644
+index 0000000..1bf1148
+--- /dev/null
++++ b/src/test/suite/sevenSegBoard.test.ts
+@@ -0,0 +1,39 @@
++import * as assert from 'assert';
++import * as vscode from 'vscode';
++import { UIState, VenusSevenSegBoardUI } from '../../sevensegboard/venusSevenSegBoardUI';
++import { VenusRobotUI } from '../../robot/venusRobotUI';
++
++suite('SevenSegBoard and Robot throttling', () => {
++  test('0x122 returns pressed buttons while updates are throttled', () => {
++    const state = new UIState();
++    const ui = VenusSevenSegBoardUI.createNewInstance(vscode.Uri.file('/'), state);
++    state.setButtonPressed(0);
++    for (let i = 0; i < 100; i++) { ui.ecall(0x120, { a1: i, a2: 0xFFFF }); }
++    assert.deepStrictEqual(ui.ecall(0x122, {}), { a0: 1 });
++    assert.deepStrictEqual(ui.ecall(0x122, {}), { a0: 0 });
++    ui.dispose();
++  });
++
++  test('seven segment flush exists and does not throw without a panel', () => {
++    const ui = VenusSevenSegBoardUI.createNewInstance(vscode.Uri.file('/'), new UIState());
++    ui.ecall(0x121, { a1: 1 });
++    assert.doesNotThrow(() => ui.flush());
++    ui.dispose();
++  });
++
++  test('robot flush exists and does not throw without a panel', () => {
++    const ui = VenusRobotUI.createNewInstance(vscode.Uri.file('/'));
++    ui.ecall(0x110, { a1: 0, a2: 5 });
++    assert.doesNotThrow(() => ui.flush());
++    ui.dispose();
++  });
++
++  test('robot resetLedMatrix sends the cleared state immediately', () => {
++    const ui = VenusRobotUI.createNewInstance(vscode.Uri.file('/'));
++    let sent = 0;
++    (ui as any)._update = () => { sent++; };
++    ui.resetLedMatrix();
++    assert.strictEqual(sent, 1);
++    ui.dispose();
++  });
++});
+diff --git a/src/test/suite/throttledUpdate.test.ts b/src/test/suite/throttledUpdate.test.ts
+new file mode 100644
+index 0000000..f5d5d87
+--- /dev/null
++++ b/src/test/suite/throttledUpdate.test.ts
+@@ -0,0 +1,55 @@
++import * as assert from 'assert';
++import { ThrottledUpdate } from '../../throttledUpdate';
++
++const wait = (ms: number) => new Promise(r => setTimeout(r, ms));
++
++suite('ThrottledUpdate', () => {
++  test('coalesces many schedules into one send', async () => {
++    let calls = 0;
++    const t = new ThrottledUpdate(() => { calls++; });
++    for (let i = 0; i < 1000; i++) { t.schedule(); }
++    await wait(40);
++    assert.strictEqual(calls, 1);
++    t.dispose();
++  });
++
++  test('flush sends immediately and only once', async () => {
++    let calls = 0;
++    const t = new ThrottledUpdate(() => { calls++; });
++    t.schedule();
++    t.flush();
++    assert.strictEqual(calls, 1);
++    await wait(40);
++    assert.strictEqual(calls, 1);
++    t.dispose();
++  });
++
++  test('flush without schedule sends nothing', () => {
++    let calls = 0;
++    const t = new ThrottledUpdate(() => { calls++; });
++    t.flush();
++    assert.strictEqual(calls, 0);
++    t.dispose();
++  });
++
++  test('schedule after a send schedules again', async () => {
++    let calls = 0;
++    const t = new ThrottledUpdate(() => { calls++; });
++    t.schedule();
++    await wait(40);
++    t.schedule();
++    await wait(40);
++    assert.strictEqual(calls, 2);
++    t.dispose();
++  });
++
++  test('dispose cancels pending send', async () => {
++    let calls = 0;
++    const t = new ThrottledUpdate(() => { calls++; });
++    t.schedule();
++    t.dispose();
++    await wait(40);
++    t.flush();
++    assert.strictEqual(calls, 0);
++  });
++});
+diff --git a/src/throttledUpdate.ts b/src/throttledUpdate.ts
+new file mode 100644
+index 0000000..0d66cce
+--- /dev/null
++++ b/src/throttledUpdate.ts
+@@ -0,0 +1,28 @@
++/** Coalesces frequent update requests into at most one send per interval. */
++export class ThrottledUpdate {
++  private timer: NodeJS.Timeout | undefined;
++  private dirty = false;
++  private disposed = false;
++
++  constructor(private readonly send: () => void, private readonly intervalMs = 16) {}
++
++  schedule(): void {
++    if (this.disposed) { return; }
++    this.dirty = true;
++    if (!this.timer) {
++      this.timer = setTimeout(() => { this.timer = undefined; this.flush(); }, this.intervalMs);
++    }
++  }
++
++  flush(): void {
++    if (this.disposed) { return; }
++    if (this.timer) { clearTimeout(this.timer); this.timer = undefined; }
++    if (this.dirty) { this.dirty = false; this.send(); }
++  }
++
++  dispose(): void {
++    this.disposed = true;
++    this.dirty = false;
++    if (this.timer) { clearTimeout(this.timer); this.timer = undefined; }
++  }
++}
+diff --git a/src/venusDebug.ts b/src/venusDebug.ts
+index 74388a7..67e66c7 100644
+--- a/src/venusDebug.ts
++++ b/src/venusDebug.ts
+@@ -10,21 +10,21 @@ import {
+ 	Thread, StackFrame, Scope, Source, Handles, Breakpoint, Variable, ContinuedEvent
+ } from '@vscode/debugadapter';
+ import { DebugProtocol } from '@vscode/debugprotocol';
+ import path, { basename } from 'path';
+ import { VenusBreakpoint, VenusRuntime, VenusSettings } from './venusRuntime';
+ import { workspace, languages, Disposable, window, ViewColumn, TextEditor, commands, Uri, TextDocument } from 'vscode';
+ import { AssemblyView, riscvDisassemblyProvider } from './assemblyView';
+ import { DisassemblyDecoratorProvider } from './assemblyDecorator';
+ import * as helpers from './venusHelpers';
+ import { VenusRenderer } from './venusRenderer';
+-import { VenusLedMatrixUI, Color, LedMatrix, UIState } from './ledmatrix/venusLedMatrixUI';
++import { VenusLedMatrixUI, LedMatrix, UIState } from './ledmatrix/venusLedMatrixUI';
+ import { VenusRobotUI } from './robot/venusRobotUI';
+ import { VenusSevenSegBoardUI } from './sevensegboard/venusSevenSegBoardUI';
+ import { MemoryUI } from './memoryui/memoryUI';
+ import { venusTerminal } from './terminal/venusTerminal';
+ import { JsonObjectExpression } from 'typescript';
+ import { Subject } from 'await-notify';
+ 
+ const riscvAsmScheme = 'venus_asm';
+ 
+ const regNames = new Map([
+@@ -117,35 +117,40 @@ export class VenusDebugSession extends LoggingDebugSession {
+ 		this._runtime = new VenusRuntime();
+ 
+ 		workspace.onDidChangeConfiguration(e => {
+ 			if (e != null) {
+ 				this.sendEvent(new StoppedEvent('settings changed', VenusDebugSession._threadId));
+ 			}
+ 		});
+ 		// setup event handlers
+ 		// Can listen to this events with DebugAdapterTracker: https://code.visualstudio.com/api/references/vscode-api#DebugAdapterTracker
+ 		this._runtime.on('stopOnEntry', () => {
++			this.flushViews();
+ 			this.updateAssemblyViewDecorator();
+ 			this.sendEvent(new StoppedEvent('entry', VenusDebugSession._threadId));
+ 		});
+ 		this._runtime.on('stopOnStep', () => {
++			this.flushViews();
+ 			this.updateAssemblyViewDecorator();
+ 			this.sendEvent(new StoppedEvent('step', VenusDebugSession._threadId));
+ 		});
+ 		this._runtime.on('stopOnBreakpoint', () => {
++			this.flushViews();
+ 			this.updateAssemblyViewDecorator();
+ 			this.sendEvent(new StoppedEvent('breakpoint', VenusDebugSession._threadId));
+ 		});
+ 		this._runtime.on('stopOnDataBreakpoint', () => {
++			this.flushViews();
+ 			this.sendEvent(new StoppedEvent('data breakpoint', VenusDebugSession._threadId));
+ 		});
+ 		this._runtime.on('stopOnException', () => {
++			this.flushViews();
+ 			this.sendEvent(new StoppedEvent('exception', VenusDebugSession._threadId));
+ 		});
+ 		this._runtime.on('breakpointValidated', (bp: VenusBreakpoint) => {
+ 			this.sendEvent(new BreakpointEvent('changed', <DebugProtocol.Breakpoint>{ verified: bp.verified, id: bp.id }));
+ 		});
+ 		this._runtime.on('continue', () => {
+ 			this.sendEvent(new ContinuedEvent(VenusDebugSession._threadId, true));
+ 		});
+ 		this._runtime.on('output', (text, filePath, line, column) => {
+ 			const e: DebugProtocol.OutputEvent = new OutputEvent(`${text}\n`);
+@@ -154,20 +159,21 @@ export class VenusDebugSession extends LoggingDebugSession {
+ 				e.body.group = text;
+ 				e.body.output = `group-${text}\n`;
+ 			}
+ 
+ 			e.body.source = this.createSource(filePath);
+ 			e.body.line = this.convertDebuggerLineToClient(line);
+ 			e.body.column = this.convertDebuggerColumnToClient(column);
+ 			this.sendEvent(e);
+ 		});
+ 		this._runtime.on('end', () => {
++			this.flushViews();
+ 			this.sendEvent(new TerminatedEvent());
+ 		});
+ 	}
+ 
+ 	/**
+ 	 * The 'initialize' request is the first request called by the frontend
+ 	 * to interrogate the features the debug adapter provides.
+ 	 * https://microsoft.github.io/debug-adapter-protocol/specification
+ 	 */
+ 	protected initializeRequest(response: DebugProtocol.InitializeResponse, args: DebugProtocol.InitializeRequestArguments): void {
+@@ -678,20 +684,27 @@ export class VenusDebugSession extends LoggingDebugSession {
+ 		
+ 		this.sendResponse(response);
+ 	}
+ 
+ 	//---- helpers
+ 
+ 	private createSource(filePath: string): Source {
+ 		return new Source(basename(filePath), this.convertDebuggerPathToClient(filePath), undefined, undefined, 'venus-adapter-data');
+ 	}
+ 
++	/** Sends any throttled view updates now, so views are current whenever execution stops. */
++	private flushViews(): void {
++		VenusLedMatrixUI.getInstance().flush();
++		VenusSevenSegBoardUI.getInstance().flush();
++		VenusRobotUI.getInstance().flush();
++	}
++
+ 	private async resetViews() {
+ 		VenusLedMatrixUI.getInstance().resetLedMatrix();
+ 		MemoryUI.getInstance().resetMemory();
+ 		VenusRobotUI.getInstance().resetLedMatrix();
+ 		AssemblyView.getInstance().updateDisassemblyView(this._runtime, false);
+ 	}
+ 
+ 	/** Opens the view given in "view". The paremeter view maps to the view launch paramter in package.json
+ 	 * TODO: Make the ViewColumn an option.
+ 	*/

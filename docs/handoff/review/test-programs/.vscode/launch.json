@@ -1,0 +1,45 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "type": "venus",
+      "request": "launch",
+      "name": "All views",
+      "program": "${workspaceFolder}/all-views.s",
+      "stopOnEntry": true,
+      "stopAtBreakpoints": true,
+      "openViews": [
+        "Robot",
+        "LED Matrix",
+        "Seven Segment Board",
+        "Memory"
+      ],
+      "ledMatrixSize": {
+        "x": 10,
+        "y": 10
+      }
+    },
+    {
+      "type": "venus",
+      "request": "launch",
+      "name": "LED stress",
+      "program": "${workspaceFolder}/led-stress.s",
+      "stopOnEntry": false,
+      "openViews": [
+        "LED Matrix"
+      ],
+      "ledMatrixSize": {
+        "x": 32,
+        "y": 32
+      }
+    },
+    {
+      "type": "venus",
+      "request": "launch",
+      "name": "Loop stress",
+      "program": "${workspaceFolder}/loop-stress.s",
+      "stopOnEntry": false,
+      "openViews": []
+    }
+  ]
+}

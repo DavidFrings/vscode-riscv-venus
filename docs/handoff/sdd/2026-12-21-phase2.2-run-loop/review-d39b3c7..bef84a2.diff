@@ -1,0 +1,211 @@
+# Review package: d39b3c7..HEAD
+
+## Commits
+bef84a2 test: clean up runtime test teardown
+084c0f3 perf: build call stack from the instruction table
+
+## Files changed
+ src/test/suite/runtime.test.ts | 139 +++++++++++++++++++++++++++++++++++++++++
+ src/venusRuntime.ts            |  25 +++++---
+ 2 files changed, 155 insertions(+), 9 deletions(-)
+
+## Diff
+diff --git a/src/test/suite/runtime.test.ts b/src/test/suite/runtime.test.ts
+new file mode 100644
+index 0000000..f748163
+--- /dev/null
++++ b/src/test/suite/runtime.test.ts
+@@ -0,0 +1,139 @@
++import * as assert from 'assert';
++import * as fs from 'fs';
++import * as os from 'os';
++import * as path from 'path';
++import type { VenusRuntime, VenusSettings as VenusSettingsType } from '../../venusRuntime';
++
++// Loaded in suiteSetup, see loadVenus().
++let simulator: typeof import('../../runtime/riscvSimulator');
++let venusSettingsCtor: typeof import('../../venusRuntime').VenusSettings;
++let venusRuntimeCtor: typeof import('../../venusRuntime').VenusRuntime;
++
++// The Venus driver schedules an init timer (5 ms) when first loaded and that timer throws a
++// ClassCastException (no real DOM here). Left alone it fires during the test run and mocha reports
++// "Uncaught error outside test suite". Absorb exactly that one error while we load it.
++async function loadVenus() {
++  const listeners = process.listeners('uncaughtException');
++  process.removeAllListeners('uncaughtException');
++  const seen: Error[] = [];
++  const swallow = (e: Error) => { seen.push(e); };
++  process.on('uncaughtException', swallow);
++  try {
++    simulator = require('../../runtime/riscvSimulator');
++    ({ VenusSettings: venusSettingsCtor, VenusRuntime: venusRuntimeCtor } = require('../../venusRuntime'));
++    await new Promise(r => setTimeout(r, 100));
++  } finally {
++    process.removeListener('uncaughtException', swallow);
++    listeners.forEach(l => process.on('uncaughtException', l));
++  }
++  const unexpected = seen.filter(e => !/ClassCastException/.test(String(e && (e as any).message || e) + String(e && e.constructor && e.constructor.name)));
++  assert.deepStrictEqual(unexpected, []);
++}
++
++// Inline instead of a data file: loadProgram writes a temp file anyway, and src/test stays out of the .vsix.
++const CALLS = [
++  'main:',              // 1
++  '    jal ra, f',      // 2
++  '    la t0, h',       // 3 (two instructions)
++  '    jalr ra, 0(t0)', // 4
++  '    li a0, 10',      // 5
++  '    ecall',          // 6
++  'f:',                 // 7
++  '    addi sp, sp, -4',// 8
++  '    sw ra, 0(sp)',   // 9
++  '    jal ra, g',      // 10
++  '    lw ra, 0(sp)',   // 11
++  '    addi sp, sp, 4', // 12
++  '    ret',            // 13
++  'g:',                 // 14
++  '    ret',            // 15
++  'h:',                 // 16
++  '    ret',            // 17
++  ''].join('\n');
++
++async function loadProgram(source: string, settings: Partial<VenusSettingsType> = {}): Promise<VenusRuntime> {
++  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'venus-')), 'test.s');
++  fs.writeFileSync(file, source);
++  const rt = new venusRuntimeCtor();
++  // the simulator settings are global, so always set mutableText explicitly
++  rt.assemble(file, 'test.s', Object.assign(new venusSettingsCtor(), { mutableText: false }, settings));
++  return rt;
++}
++
++function nextEvent(rt: VenusRuntime, ...names: string[]): Promise<string> {
++  return new Promise((resolve, reject) => {
++    const timer = setTimeout(() => { off(); reject(new Error('timeout waiting for ' + names)); }, 10000);
++    const handlers = names.map(n => [n, () => { off(); resolve(n); }] as const);
++    const off = () => { clearTimeout(timer); handlers.forEach(([n, h]) => rt.removeListener(n, h)); };
++    handlers.forEach(([n, h]) => rt.once(n, h));
++  });
++}
++
++const topLine = (rt: VenusRuntime) => rt.stack(0, 0).frames[0].line;
++
++suite('VenusRuntime call stack', () => {
++  suiteSetup(async function () { this.timeout(30000); await loadVenus(); });
++
++  test('table basicCode equals disassembly for every instruction', async () => {
++    const rt = await loadProgram(CALLS);
++    const table = rt.getPcToAssemblyLine();
++    let checked = 0;
++    for (let i = 0; i < 200 && !simulator.driver.isFinished(); i++) {
++      const pc = simulator.driver.sim.getPC();
++      const entry = table.get(pc);
++      assert.ok(entry, 'pc ' + pc + ' missing from table');
++      assert.strictEqual(entry!.basicCode, simulator.driver.getCurrentInstruction().basicCode);
++      checked++;
++      rt.step();
++    }
++    assert.ok(checked === 14, 'only checked ' + checked);
++  });
++
++  test('stack frames match reference', async () => {
++    const rt = await loadProgram(CALLS);
++    rt.start(true);
++    const seen: any[] = [];
++    for (let i = 0; i < 200 && !simulator.driver.isFinished(); i++) {
++      rt.step();
++      seen.push(rt.stack(0, 0).frames.map(f => [f.name, f.line]));
++    }
++    assert.deepStrictEqual(seen, EXPECTED);
++  });
++
++  test('stepOver a jal stops after the call returns', async () => {
++    const rt = await loadProgram(CALLS);
++    rt.start(true);
++    assert.strictEqual(topLine(rt), 2);
++    const done = nextEvent(rt, 'stopOnStep', 'end');
++    rt.stepOver();
++    assert.strictEqual(await done, 'stopOnStep');
++    assert.strictEqual(topLine(rt), 3);
++  });
++
++  test('stepOut returns to caller', async () => {
++    const rt = await loadProgram(CALLS);
++    rt.start(true);
++    for (let i = 0; i < 4; i++) { rt.step(); }
++    assert.strictEqual(topLine(rt), 15); // inside g
++    const done = nextEvent(rt, 'stopOnStep', 'end');
++    rt.stepOut();
++    assert.strictEqual(await done, 'stopOnStep');
++    assert.strictEqual(topLine(rt), 11); // after jal ra, g in f
++  });
++
++  test('falls back to disassembly when mutableText is on', async () => {
++    const count = async (mutableText: boolean) => {
++      const rt = await loadProgram(CALLS, { mutableText });
++      rt.start(true);
++      const driver: any = simulator.driver;
++      const orig = driver.getCurrentInstruction;
++      let n = 0;
++      driver.getCurrentInstruction = function (this: any, ...a: any[]) { n++; return orig.apply(this, a); };
++      try { rt.step(); } finally { driver.getCurrentInstruction = orig; }
++      return n;
++    };
++    assert.ok(await count(true) >= 1);
++    assert.strictEqual(await count(false), 0);
++  });
++});
++const EXPECTED: any[] = [[["addi x2 x2 -4",8],["jal x1 24",2]],[["sw x1 0(x2)",9],["jal x1 24",2]],[["jal x1 16",10],["jal x1 24",2]],[["jalr x0 x1 0",15],["jal x1 16",10],["jal x1 24",2]],[["lw x1 0(x2)",11],["jal x1 24",2]],[["addi x2 x2 4",12],["jal x1 24",2]],[["jalr x0 x1 0",13],["jal x1 24",2]],[["auipc x5 0",3]],[["addi x5 x5 48",3]],[["jalr x1 x5 0",4]],[["jalr x0 x1 0",17],["jalr x1 x5 0",4]],[["addi x10 x0 10",5]],[["ecall",6]],[["error",0]]];
+diff --git a/src/venusRuntime.ts b/src/venusRuntime.ts
+index 24fffcd..832ffbf 100644
+--- a/src/venusRuntime.ts
++++ b/src/venusRuntime.ts
+@@ -518,33 +518,40 @@ export class VenusRuntime extends EventEmitter {
+ 			this.sendEvent('stopOnStep');
+ 		}
+ 	}
+ 
+ 	/** A wrapper for the simulator step function. Everything that should be updated when stepping is additionally called here. */
+ 	private runStep() {
+ 		simulator.driver.sim.step();
+ 		this.updateStack();
+ 	}
+ 
+-	private updateStack() {
+-		const jumpRegex = new RegExp("jalr?\\sx1");
+-
+-		let instInfo = simulator.driver.getCurrentInstruction();
++	private static readonly callRegex = /jalr?\sx1/;
+ 
+-		var assemblyLine: AssemblyLine = {pc: instInfo.pc, mCode: instInfo.mcode, basicCode: instInfo.basicCode, assemblyViewLine: 0, sourceLine: 0, sourcePath: "unkown"};
++	private updateStack() {
++		const jumpRegex = VenusRuntime.callRegex;
+ 
+ 		let pc = simulator.driver.sim.getPC();
+ 		let instruction = this.pcToAssemblyLine.get(pc);
+-		if (instruction) {
+-			assemblyLine.assemblyViewLine = instruction.assemblyViewLine;
+-			assemblyLine.sourceLine = instruction.sourceLine;
+-			assemblyLine.sourcePath = instruction.sourcePath;
++
++		// Disassembling every executed instruction is slow; the table holds the same text, unless the text segment is mutable.
++		var assemblyLine: AssemblyLine;
++		if (instruction && !simulator.driver.simSettings.mutableText) {
++			assemblyLine = {pc: pc, mCode: instruction.mCode, basicCode: instruction.basicCode, assemblyViewLine: instruction.assemblyViewLine, sourceLine: instruction.sourceLine, sourcePath: instruction.sourcePath};
++		} else {
++			let instInfo = simulator.driver.getCurrentInstruction();
++			assemblyLine = {pc: instInfo.pc, mCode: instInfo.mcode, basicCode: instInfo.basicCode, assemblyViewLine: 0, sourceLine: 0, sourcePath: "unkown"};
++			if (instruction) {
++				assemblyLine.assemblyViewLine = instruction.assemblyViewLine;
++				assemblyLine.sourceLine = instruction.sourceLine;
++				assemblyLine.sourcePath = instruction.sourcePath;
++			}
+ 		}
+ 		const lineadditive = 0;
+ 
+ 
+ 		if (assemblyLine) {
+ 			const lineContent = assemblyLine.basicCode;
+ 
+ 			if (this._functionStack.length > 0 && this._functionStack[0].name.startsWith("jalr x0")) {
+ 				this._functionStack.shift();
+ 				this._functionStack.shift();

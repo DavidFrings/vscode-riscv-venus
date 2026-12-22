@@ -1,0 +1,225 @@
+########## WORKTREE fix-activation-glob
+# Review package: d39b3c7..HEAD
+
+## Commits
+a7c9dcb fix: activate extension for .S files
+
+## Files changed
+ CHANGELOG.md | 3 +++
+ package.json | 2 +-
+ 2 files changed, 4 insertions(+), 1 deletion(-)
+
+## Diff
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 6f03199..4ac73c2 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,10 +1,13 @@
++## Unreleased
++* Fix activation for workspaces containing only .S files
++
+ ## 1.9.2
+ * Normalize all newlines in terminal output (#131)
+ * Fix build/release pipeline (Java 8 for Gradle, drop unavailable kotlinx-nodejs)
+ 
+ ## 1.9.1
+ * Add binary format to memory view
+ * Add option for selecting number of columns in memory
+ 
+ ## 1.9.0
+ * Better align controls in memory view
+diff --git a/package.json b/package.json
+index 91d8667..9e557a2 100644
+--- a/package.json
++++ b/package.json
+@@ -80,21 +80,21 @@
+ 		"typescript": "^5.9.3",
+ 		"webpack": "^5.113.0",
+ 		"webpack-cli": "^4.2.0"
+ 	},
+ 	"main": "./dist/extension.js",
+ 	"activationEvents": [
+ 		"onDebug",
+ 		"onCommand:extension.riscv-venus.getProgramName",
+ 		"onCommand:riscv-venus.activate",
+ 		"onLanguage:riscv",
+-		"workspaceContains:**/*.{s, S}"
++		"workspaceContains:**/*.{s,S}"
+ 	],
+ 	"contributes": {
+ 		"configuration": {
+ 			"properties": {
+ 				"riscv-venus.variableFormat": {
+ 					"type": "string",
+ 					"default": "hex",
+ 					"enum": [
+ 						"hex",
+ 						"binary",
+########## WORKTREE chore-remove-appveyor
+# Review package: d39b3c7..HEAD
+
+## Commits
+6192c6e chore: remove unused appveyor config
+
+## Files changed
+ CHANGELOG.md | 3 +++
+ appveyor.yml | 8 --------
+ 2 files changed, 3 insertions(+), 8 deletions(-)
+
+## Diff
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 6f03199..1a863cd 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,10 +1,13 @@
++## Unreleased
++* Remove unused AppVeyor configuration
++
+ ## 1.9.2
+ * Normalize all newlines in terminal output (#131)
+ * Fix build/release pipeline (Java 8 for Gradle, drop unavailable kotlinx-nodejs)
+ 
+ ## 1.9.1
+ * Add binary format to memory view
+ * Add option for selecting number of columns in memory
+ 
+ ## 1.9.0
+ * Better align controls in memory view
+diff --git a/appveyor.yml b/appveyor.yml
+deleted file mode 100644
+index d420ed0..0000000
+--- a/appveyor.yml
++++ /dev/null
+@@ -1,8 +0,0 @@
+-install:
+-  - ps: Install-Product node 7.9 x64
+-
+-build_script:
+-  - npm install
+-
+-test_script:
+-  - npm test
+########## WORKTREE chore-gitignore-package-lock
+# Review package: d39b3c7..HEAD
+
+## Commits
+6002c57 chore: stop ignoring committed package-lock.json
+
+## Files changed
+ .gitignore   | 1 -
+ CHANGELOG.md | 3 +++
+ 2 files changed, 3 insertions(+), 1 deletion(-)
+
+## Diff
+diff --git a/.gitignore b/.gitignore
+index c38a4b1..7671469 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -1,9 +1,8 @@
+ .DS_Store
+ node_modules/
+ out/
+ npm-debug.log
+ *.vsix
+-package-lock.json
+ .gitignore
+ dist
+ .vscode-test/**
+\ No newline at end of file
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 6f03199..a0182f0 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,10 +1,13 @@
++## Unreleased
++* Stop ignoring the committed package-lock.json
++
+ ## 1.9.2
+ * Normalize all newlines in terminal output (#131)
+ * Fix build/release pipeline (Java 8 for Gradle, drop unavailable kotlinx-nodejs)
+ 
+ ## 1.9.1
+ * Add binary format to memory view
+ * Add option for selecting number of columns in memory
+ 
+ ## 1.9.0
+ * Better align controls in memory view
+########## WORKTREE docs-changelog-1.9.3
+# Review package: d39b3c7..HEAD
+
+## Commits
+e85da13 docs: add changelog entry for 1.9.3
+
+## Files changed
+ CHANGELOG.md | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+## Diff
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 6f03199..1d7c519 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,10 +1,14 @@
++## 1.9.3
++* Publish to Open VSX via trusted publishing
++* Take the release version from the git tag
++
+ ## 1.9.2
+ * Normalize all newlines in terminal output (#131)
+ * Fix build/release pipeline (Java 8 for Gradle, drop unavailable kotlinx-nodejs)
+ 
+ ## 1.9.1
+ * Add binary format to memory view
+ * Add option for selecting number of columns in memory
+ 
+ ## 1.9.0
+ * Better align controls in memory view
+########## WORKTREE chore-vscodeignore
+# Review package: d39b3c7..HEAD
+
+## Commits
+98d1759 chore: ship third party notices, drop dead vscodeignore entry
+
+## Files changed
+ .vscodeignore | 2 +-
+ CHANGELOG.md  | 3 +++
+ 2 files changed, 4 insertions(+), 1 deletion(-)
+
+## Diff
+diff --git a/.vscodeignore b/.vscodeignore
+index 5d09f30..7491a05 100644
+--- a/.vscodeignore
++++ b/.vscodeignore
+@@ -1,13 +1,13 @@
+ # Ignore everything
+ *
+ */**
+ 
+ # Whitelist
+ 
+ !src/documentation
+ !dist/*.js
+ !src/{ledmatrix,memoryui,robot,sevensegboard}/*
+-!extension/images/**
+ !images
+ !readme.md
+ !LICENSE.txt
++!ThirdPartyNotices.txt
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 6f03199..660bd9b 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,10 +1,13 @@
++## Unreleased
++* Ship ThirdPartyNotices.txt in the extension package
++
+ ## 1.9.2
+ * Normalize all newlines in terminal output (#131)
+ * Fix build/release pipeline (Java 8 for Gradle, drop unavailable kotlinx-nodejs)
+ 
+ ## 1.9.1
+ * Add binary format to memory view
+ * Add option for selecting number of columns in memory
+ 
+ ## 1.9.0
+ * Better align controls in memory view

@@ -1,0 +1,57 @@
+# Review package: d39b3c7..HEAD
+
+## Commits
+d340900 fix: handle cancel and missing workspace in set variable format
+
+## Files changed
+ CHANGELOG.md     | 3 +++
+ src/extension.ts | 3 ++-
+ 2 files changed, 5 insertions(+), 1 deletion(-)
+
+## Diff
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 6f03199..93feab5 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,10 +1,13 @@
++## Unreleased
++* Set Variable Format: ignore cancel, work without an open folder
++
+ ## 1.9.2
+ * Normalize all newlines in terminal output (#131)
+ * Fix build/release pipeline (Java 8 for Gradle, drop unavailable kotlinx-nodejs)
+ 
+ ## 1.9.1
+ * Add binary format to memory view
+ * Add option for selecting number of columns in memory
+ 
+ ## 1.9.0
+ * Better align controls in memory view
+diff --git a/src/extension.ts b/src/extension.ts
+index fabce4d..6c501b8 100644
+--- a/src/extension.ts
++++ b/src/extension.ts
+@@ -37,21 +37,22 @@ export function activate(context: vscode.ExtensionContext) {
+ 		return vscode.window.showInputBox({
+ 			placeHolder: "Please enter the name of a assembler file in the workspace folder",
+ 			value: ""
+ 		});
+ 	}));
+ 
+ 	context.subscriptions.push(vscode.commands.registerCommand('riscv-venus.setVariableFormat', async config => {
+ 		const result = await vscode.window.showQuickPick(['hex', 'decimal', 'ascii', 'binary'], {
+ 			placeHolder: "hex, decimal, ascii, or binary",
+ 		});
+-		await vscode.workspace.getConfiguration('riscv-venus').update('variableFormat', result, false)
++		if (result === undefined) { return; }
++		await vscode.workspace.getConfiguration('riscv-venus').update('variableFormat', result, vscode.workspace.workspaceFolders?.length ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global)
+ 		return vscode.window.showInformationMessage(`Changed Variable Format to ${result}`)
+ 	}));
+ 
+ 	context.subscriptions.push(vscode.commands.registerCommand('riscv-venus.openLedMatrixUI', async config => {
+ 		VenusLedMatrixUI.getInstance().show();
+ 	}));
+ 
+ 	context.subscriptions.push(vscode.commands.registerCommand('riscv-venus.openRobotUI', async config => {
+ 		VenusRobotUI.getInstance().show();
+ 	}));

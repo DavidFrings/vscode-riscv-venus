@@ -1,0 +1,13 @@
+diff --git a/package.json b/package.json
+index 91d8667..082c100 100644
+--- a/package.json
++++ b/package.json
+@@ -411,5 +411,8 @@
+ 				}
+ 			}
+ 		]
++	},
++	"allowScripts": {
++		"@vscode/vsce-sign@2.1.1": true
+ 	}
+ }

@@ -1,0 +1,374 @@
+# Review package: df9ff94..HEAD
+
+## Commits
+5fbfe20 fix: throttle led matrix updates and send packed colors (#107)
+
+## Files changed
+ src/ledmatrix/venusLedMatrixUI.js | 14 +++++----
+ src/ledmatrix/venusLedMatrixUI.ts | 62 ++++++++++++++++-----------------------
+ src/test/suite/ledMatrix.test.ts  | 47 +++++++++++++++++++++++++++++
+ src/venusDebug.ts                 |  2 +-
+ 4 files changed, 82 insertions(+), 43 deletions(-)
+
+## Diff
+diff --git a/src/ledmatrix/venusLedMatrixUI.js b/src/ledmatrix/venusLedMatrixUI.js
+index 8eafa30..8166ba3 100644
+--- a/src/ledmatrix/venusLedMatrixUI.js
++++ b/src/ledmatrix/venusLedMatrixUI.js
+@@ -10,39 +10,42 @@ class LedMatrix {
+ 	 * @param {SVGElement} svg The svg to draw on
+ 	 */
+ 	constructor(xCount, yCount, size, margin, lineWidth, svg) {
+ 		this.xCount = xCount;
+ 		this.yCount = yCount;
+ 		this.margin = margin;
+ 		this.size = size;
+ 		this.lineWidth = lineWidth;
+ 		this.svg = svg;
+ 		this.led = [];
++		this.colors = [];
+ 		this.createMatrix();
+ 	}
+ 
+ 	createMatrix() {
+ 
+ 		var stepWidth = this.size * 2 + this.margin;
+ 
+ 		this.svg.setAttribute("width", `100%`);
+ 		this.svg.setAttribute("viewBox", `0 0 ${stepWidth * (this.xCount + 1)} ${stepWidth * (this.yCount + 1)}`);
+ 
+ 		for (let x = 0; x < this.xCount; x++) {
+ 			this.led[x] = [];
++			this.colors[x] = [];
+ 			for (let y = 0; y < this.yCount; y++) {
+ 				var led = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+ 				this.led[x][y] = led;
+ 				led.setAttribute("cx", stepWidth*x + stepWidth);
+ 				led.setAttribute("cy", stepWidth*y + stepWidth);
+ 				led.setAttribute("r", this.size);
+ 				led.setAttribute("fill", LedMatrix.offColor);
++				this.colors[x][y] = LedMatrix.offColor;
+ 				this.svg.appendChild(led);
+ 			}
+ 		}
+ 	}
+ 
+ 	resetLeds() {
+ 		for (let x = 0; x < this.xCount; x++) {
+ 			for (let y = 0; y < this.yCount; y++) {
+ 				this.setLed(x, y, LedMatrix.offColor);
+ 			}
+@@ -68,34 +71,38 @@ class LedMatrix {
+ 		let ledState = matrix.ledState;
+ 
+ 		if (reset) {
+ 			this.clear();
+ 			this.createMatrix();
+ 		}
+ 
+ 		for (let x = 0; x < this.xCount; x++) {
+ 			for (let y = 0; y < this.yCount; y++) {
+ 				let color = ledState[x + y * this.xCount];
+-				this.setLed(x, y, `rgb(${color.red}, ${color.green}, ${color.blue})`);
++				this.setLed(x, y, '#' + color.toString(16).padStart(6, '0'));
+ 			}
+ 		}
+ 	}
+ 	/**
+ 	 *
+ 	 * @param {number} x
+ 	 * @param {number} y
+-	 * @param {Color} color rgb string: rgb(155, 255, 0)
++	 * @param {string} color CSS color, e.g. #9bff00
+ 	 */
+ 	setLed(x, y, color) {
+ 		if (x >= this.xCount || y >= this.yCount) {
+ 			return;
+ 		}
++		if (this.colors[x][y] === color) {
++			return;
++		}
++		this.colors[x][y] = color;
+ 		this.led[x][y].setAttribute("fill", color);
+ 	}
+ }
+ 
+ function resizeMatrix() {
+ 	ledDiv.style.width = `${ledSlider.value}%`;
+ 	ledDiv.style.height = `${ledSlider.value}%`;
+ };
+ 
+ var svg_element = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+@@ -110,16 +117,13 @@ ledSlider.oninput = resizeMatrix;
+ // Handle the message inside the webview
+ window.addEventListener('message', event => {
+ 
+ 	const message = event.data; // The JSON data our extension sent
+ 
+ 	switch (message.command) {
+ 		case 'loadState':
+ 			let state = message.uiState;
+ 			ledMatrix.drawFromState(state);
+ 			break;
+-		case 'setLed':
+-			ledMatrix.setLed(message.x, message.y, `rgb(${message.color.red}, ${message.color.green}, ${message.color.blue})`);
+-			break;
+ 	}
+ });
+ 
+diff --git a/src/ledmatrix/venusLedMatrixUI.ts b/src/ledmatrix/venusLedMatrixUI.ts
+index 078260b..97c0853 100644
+--- a/src/ledmatrix/venusLedMatrixUI.ts
++++ b/src/ledmatrix/venusLedMatrixUI.ts
+@@ -1,27 +1,29 @@
+ import * as vscode from 'vscode'
+ import fs from 'fs'
++import { ThrottledUpdate } from '../throttledUpdate'
+ 
+ /**
+  * Manages a LED Matrix
+  */
+ export class VenusLedMatrixUI {
+ 	/**
+ 	 * Track the currently panel. Only allow a single panel to exist at a time.
+ 	 */
+ 	public static instance: VenusLedMatrixUI | undefined;
+ 
+ 	public static readonly viewType = 'VenusLedMatrixUI';
+ 	private _panel: vscode.WebviewPanel;
+ 	private static _extensionUri: vscode.Uri;
+ 	private _disposables: vscode.Disposable[] = [];
+ 	private static _uiState: UIState;
++	private _throttle = new ThrottledUpdate(() => this._update());
+ 
+ 
+ 	public static getInstance(): VenusLedMatrixUI {
+ 		if (VenusLedMatrixUI.instance) {
+ 			return VenusLedMatrixUI.instance
+ 		} else {
+ 			VenusLedMatrixUI.instance = new VenusLedMatrixUI(undefined, VenusLedMatrixUI._uiState)
+ 			return VenusLedMatrixUI.instance
+ 		}
+ 	}
+@@ -41,20 +43,21 @@ export class VenusLedMatrixUI {
+ 		if (extensionUri)
+ 			VenusLedMatrixUI._extensionUri = extensionUri
+ 		if (uiState) {
+ 			VenusLedMatrixUI._uiState = uiState;
+ 		} else {
+ 			VenusLedMatrixUI._uiState = new UIState(new LedMatrix(10, 10))
+ 		}
+ 	}
+ 
+ 	public dispose() {
++		this._throttle.dispose();
+ 		VenusLedMatrixUI.instance = undefined;
+ 
+ 		// Clean up our resources
+ 		if (this._panel != null) {
+ 			this._panel.dispose();
+ 		}
+ 
+ 		while (this._disposables.length) {
+ 			const x = this._disposables.pop();
+ 			if (x) {
+@@ -139,97 +142,82 @@ export class VenusLedMatrixUI {
+ 
+ 		const stylePath = vscode.Uri.joinPath(VenusLedMatrixUI._extensionUri, '/src/ledmatrix/venusLedMatrixUI.css');
+ 		const styleSrc = webview.asWebviewUri(stylePath);
+ 		html = html.replace('${styleSrc}', styleSrc.toString());
+ 
+ 		return html;
+ 	}
+ 
+ 	public ecall(id: number, params: any) : object {
+ 		if (id == 0x100) {
+-			let x = (params.a1 >> 16) & 0xFFFF
++			let x = (params.a1 >>> 16) & 0xFFFF
+ 			let y = params.a1 & 0xFFFF
+-			let red = (params.a2 >> 16) & 0xFF
+-			let green = (params.a2 >> 8) & 0xFF
+-			let blue = params.a2 & 0xFF
+-
+-			var color = new Color(red, green, blue)
+-
+-			VenusLedMatrixUI._uiState.getLedMatrix().setLed(x, y, color)
++			VenusLedMatrixUI._uiState.getLedMatrix().setLed(x, y, params.a2 & 0xFFFFFF)
+ 		} else if (id == 0x101) {
+-			let red = (params.a1 >> 16) & 0xFF
+-			let green = (params.a1 >> 8) & 0xFF
+-			let blue = params.a1 & 0xFF
+-
+-			var color = new Color(red, green, blue)
+-
+-			VenusLedMatrixUI._uiState.getLedMatrix().setAllLed(color)
++			VenusLedMatrixUI._uiState.getLedMatrix().setAllLed(params.a1 & 0xFFFFFF)
+ 		}
+ 
+-		this._update()
++		this._throttle.schedule()
+ 
+ 		return {}
+ 	}
+ 
++	/** Sends the pending state now. */
++	public flush() {
++		this._throttle.flush();
++	}
++
+ 	public resetLedMatrix() {
+ 		VenusLedMatrixUI._uiState.getLedMatrix().resetMatrix();
+-		this._update();
++		this._throttle.flush();
+ 	}
+ }
+ 
+ export class UIState {
+ 	private ledMatrix: LedMatrix
+ 
+ 	constructor(ledMatrix: LedMatrix){
+ 		this.ledMatrix = ledMatrix;
+ 	};
+ 
+ 	public getLedMatrix(): LedMatrix {
+ 		return this.ledMatrix
+ 	}
+ }
+ 
+ export class LedMatrix {
+-	private ledState: Color[]
++	/** Packed colors, 0xRRGGBB */
++	private ledState: number[]
+ 	readonly xCount: number
+ 	readonly yCount: number
+ 
+-	setLed(x: number, y: number, color: Color) {
+-		if ((x + y*this.xCount) < this.ledState.length){
++	setLed(x: number, y: number, color: number) {
++		if (x < this.xCount && y < this.yCount) {
+ 			this.ledState[x + y*this.xCount] = color
+ 		}
+ 	}
+ 
+-	setAllLed(color: Color) {
+-		this.ledState = Array<Color>(this.xCount * this.yCount).fill(color)
++	getLed(x: number, y: number): number {
++		return this.ledState[x + y*this.xCount]
++	}
++
++	setAllLed(color: number) {
++		this.ledState = Array<number>(this.xCount * this.yCount).fill(color)
+ 	}
+ 
+ 	resetMatrix() {
+-		this.ledState = Array<Color>(this.xCount * this.yCount).fill(new Color(0,0,0))
++		this.setAllLed(0)
+ 	}
+ 
+ 	/** The length of the led state needs to be xSize * ySize.
+ 	 * Otherwise the leds are initialized as all off/black.
+ 	 */
+-	constructor(xSize: number, ySize: number, ledState?: Color[]){
++	constructor(xSize: number, ySize: number, ledState?: number[]){
+ 		this.xCount = xSize;
+ 		this.yCount = ySize;
+ 		if (ledState == null || ledState.length != (xSize * ySize)) {
+ 			this.resetMatrix();
+ 		} else {
+ 			this.ledState = ledState;
+ 		}
+ 	};
+ }
+-
+-export class Color {
+-
+-	readonly red: number;
+-	readonly green: number;
+-	readonly blue: number;
+-
+-	constructor(red: number, green: number, blue: number) {
+-		this.red = (red > 255) ? 255 : red;
+-		this.green = (green > 255) ? 255 : green;
+-		this.blue = (blue > 255) ? 255 : blue;
+-	}
+-}
+diff --git a/src/test/suite/ledMatrix.test.ts b/src/test/suite/ledMatrix.test.ts
+new file mode 100644
+index 0000000..1a5a289
+--- /dev/null
++++ b/src/test/suite/ledMatrix.test.ts
+@@ -0,0 +1,47 @@
++import * as assert from 'assert';
++import { LedMatrix, UIState, VenusLedMatrixUI } from '../../ledmatrix/venusLedMatrixUI';
++
++function newUi(m = new LedMatrix(10, 10)) {
++  return { m, ui: VenusLedMatrixUI.createNewInstance(undefined, new UIState(m)) };
++}
++
++suite('LedMatrix', () => {
++  test('ecall 0x100 stores packed color at x,y', () => {
++    const { m, ui } = newUi();
++    ui.ecall(0x100, { a1: (2 << 16) | 3, a2: 0x12345678 });
++    assert.strictEqual(m.getLed(2, 3), 0x345678);
++    ui.dispose();
++  });
++
++  test('ecall 0x101 fills all', () => {
++    const { m, ui } = newUi();
++    ui.ecall(0x101, { a1: 0xFF00FF });
++    for (let x = 0; x < 10; x++) { for (let y = 0; y < 10; y++) { assert.strictEqual(m.getLed(x, y), 0xFF00FF); } }
++    ui.dispose();
++  });
++
++  test('reset sets all LEDs to 0', () => {
++    const { m, ui } = newUi();
++    ui.ecall(0x101, { a1: 0xFF00FF });
++    ui.resetLedMatrix();
++    for (let x = 0; x < 10; x++) { for (let y = 0; y < 10; y++) { assert.strictEqual(m.getLed(x, y), 0); } }
++    ui.dispose();
++  });
++
++  test('out-of-range x,y is ignored', () => {
++    const { m, ui } = newUi();
++    ui.ecall(0x100, { a1: (10 << 16) | 0, a2: 0xFFFFFF });
++    ui.ecall(0x100, { a1: (0 << 16) | 10, a2: 0xFFFFFF });
++    ui.ecall(0x100, { a1: (0xFFFF << 16) | 0xFFFF, a2: 0xFFFFFF });
++    for (let x = 0; x < 10; x++) { for (let y = 0; y < 10; y++) { assert.strictEqual(m.getLed(x, y), 0); } }
++    ui.dispose();
++  });
++
++  test('flush after createNewInstance does not throw', () => {
++    const { ui } = newUi();
++    ui.ecall(0x101, { a1: 1 });
++    newUi();
++    assert.doesNotThrow(() => ui.flush());
++    VenusLedMatrixUI.instance?.dispose();
++  });
++});
+diff --git a/src/venusDebug.ts b/src/venusDebug.ts
+index 74388a7..4c399ad 100644
+--- a/src/venusDebug.ts
++++ b/src/venusDebug.ts
+@@ -10,21 +10,21 @@ import {
+ 	Thread, StackFrame, Scope, Source, Handles, Breakpoint, Variable, ContinuedEvent
+ } from '@vscode/debugadapter';
+ import { DebugProtocol } from '@vscode/debugprotocol';
+ import path, { basename } from 'path';
+ import { VenusBreakpoint, VenusRuntime, VenusSettings } from './venusRuntime';
+ import { workspace, languages, Disposable, window, ViewColumn, TextEditor, commands, Uri, TextDocument } from 'vscode';
+ import { AssemblyView, riscvDisassemblyProvider } from './assemblyView';
+ import { DisassemblyDecoratorProvider } from './assemblyDecorator';
+ import * as helpers from './venusHelpers';
+ import { VenusRenderer } from './venusRenderer';
+-import { VenusLedMatrixUI, Color, LedMatrix, UIState } from './ledmatrix/venusLedMatrixUI';
++import { VenusLedMatrixUI, LedMatrix, UIState } from './ledmatrix/venusLedMatrixUI';
+ import { VenusRobotUI } from './robot/venusRobotUI';
+ import { VenusSevenSegBoardUI } from './sevensegboard/venusSevenSegBoardUI';
+ import { MemoryUI } from './memoryui/memoryUI';
+ import { venusTerminal } from './terminal/venusTerminal';
+ import { JsonObjectExpression } from 'typescript';
+ import { Subject } from 'await-notify';
+ 
+ const riscvAsmScheme = 'venus_asm';
+ 
+ const regNames = new Map([

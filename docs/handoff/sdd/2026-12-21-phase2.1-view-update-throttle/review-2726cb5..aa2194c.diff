@@ -1,0 +1,115 @@
+# Review package: 2726cb5..HEAD
+
+## Commits
+aa2194c fix: send view state on reset
+
+## Files changed
+ src/ledmatrix/venusLedMatrixUI.ts    | 1 +
+ src/robot/venusRobotUI.ts            | 1 +
+ src/test/suite/ledMatrix.test.ts     | 9 +++++++++
+ src/test/suite/sevenSegBoard.test.ts | 9 +++++++++
+ 4 files changed, 20 insertions(+)
+
+## Diff
+diff --git a/src/ledmatrix/venusLedMatrixUI.ts b/src/ledmatrix/venusLedMatrixUI.ts
+index 97c0853..0364fb8 100644
+--- a/src/ledmatrix/venusLedMatrixUI.ts
++++ b/src/ledmatrix/venusLedMatrixUI.ts
+@@ -161,20 +161,21 @@ export class VenusLedMatrixUI {
+ 		return {}
+ 	}
+ 
+ 	/** Sends the pending state now. */
+ 	public flush() {
+ 		this._throttle.flush();
+ 	}
+ 
+ 	public resetLedMatrix() {
+ 		VenusLedMatrixUI._uiState.getLedMatrix().resetMatrix();
++		this._throttle.schedule();
+ 		this._throttle.flush();
+ 	}
+ }
+ 
+ export class UIState {
+ 	private ledMatrix: LedMatrix
+ 
+ 	constructor(ledMatrix: LedMatrix){
+ 		this.ledMatrix = ledMatrix;
+ 	};
+diff --git a/src/robot/venusRobotUI.ts b/src/robot/venusRobotUI.ts
+index 064644f..9e9f8c7 100644
+--- a/src/robot/venusRobotUI.ts
++++ b/src/robot/venusRobotUI.ts
+@@ -152,20 +152,21 @@ export class VenusRobotUI {
+ 		return {}
+ 	}
+ 
+ 	/** Sends the pending state now. */
+ 	public flush() {
+ 		this._throttle.flush();
+ 	}
+ 
+ 	public resetLedMatrix() {
+ 		VenusRobotUI._uiState.getLedMatrix().resetMatrix()
++		this._throttle.schedule();
+ 		this._throttle.flush();
+ 	}
+ }
+ 
+ export class UIState {
+ 	private ledMatrix: LedMatrix
+ 
+ 	constructor(ledMatrix: LedMatrix){
+ 		this.ledMatrix = ledMatrix;
+ 	};
+diff --git a/src/test/suite/ledMatrix.test.ts b/src/test/suite/ledMatrix.test.ts
+index 1a5a289..3c98c55 100644
+--- a/src/test/suite/ledMatrix.test.ts
++++ b/src/test/suite/ledMatrix.test.ts
+@@ -37,11 +37,20 @@ suite('LedMatrix', () => {
+     ui.dispose();
+   });
+ 
+   test('flush after createNewInstance does not throw', () => {
+     const { ui } = newUi();
+     ui.ecall(0x101, { a1: 1 });
+     newUi();
+     assert.doesNotThrow(() => ui.flush());
+     VenusLedMatrixUI.instance?.dispose();
+   });
++
++  test('resetLedMatrix sends the cleared state immediately', () => {
++    const { ui } = newUi();
++    let sent = 0;
++    (ui as any)._update = () => { sent++; };
++    ui.resetLedMatrix();
++    assert.strictEqual(sent, 1);
++    ui.dispose();
++  });
+ });
+diff --git a/src/test/suite/sevenSegBoard.test.ts b/src/test/suite/sevenSegBoard.test.ts
+index b096ac9..1bf1148 100644
+--- a/src/test/suite/sevenSegBoard.test.ts
++++ b/src/test/suite/sevenSegBoard.test.ts
+@@ -20,11 +20,20 @@ suite('SevenSegBoard and Robot throttling', () => {
+     assert.doesNotThrow(() => ui.flush());
+     ui.dispose();
+   });
+ 
+   test('robot flush exists and does not throw without a panel', () => {
+     const ui = VenusRobotUI.createNewInstance(vscode.Uri.file('/'));
+     ui.ecall(0x110, { a1: 0, a2: 5 });
+     assert.doesNotThrow(() => ui.flush());
+     ui.dispose();
+   });
++
++  test('robot resetLedMatrix sends the cleared state immediately', () => {
++    const ui = VenusRobotUI.createNewInstance(vscode.Uri.file('/'));
++    let sent = 0;
++    (ui as any)._update = () => { sent++; };
++    ui.resetLedMatrix();
++    assert.strictEqual(sent, 1);
++    ui.dispose();
++  });
+ });

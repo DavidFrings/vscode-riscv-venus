@@ -1,0 +1,98 @@
+# Review package: d39b3c7..HEAD
+
+## Commits
+d30ba06 ci: lint and test on ubuntu and windows
+
+## Files changed
+ .github/workflows/build.yml | 31 +++++++++++++++++++++++++------
+ CHANGELOG.md                |  3 +++
+ 2 files changed, 28 insertions(+), 6 deletions(-)
+
+## Diff
+diff --git a/.github/workflows/build.yml b/.github/workflows/build.yml
+index b699caf..d591f3e 100644
+--- a/.github/workflows/build.yml
++++ b/.github/workflows/build.yml
+@@ -1,39 +1,58 @@
+ on: [push, pull_request]
+ 
+ name: Build extension
+ 
+ permissions:
+   contents: read
+ 
+ jobs:
+   build:
+-    name: Build and package
+-    runs-on: windows-latest
++    name: Build, lint and test (${{ matrix.os }})
++    strategy:
++      fail-fast: false
++      matrix:
++        os: [ubuntu-latest, windows-latest]
++    runs-on: ${{ matrix.os }}
+     steps:
+     - name: Checkout code
+       uses: actions/checkout@v7
+       with:
+         submodules: 'recursive'
+     - name: Use Node.js
+       uses: actions/setup-node@v7
+       with:
+         node-version: '22'
++        cache: npm
+     - name: Install dependencies
+-      run: npm install
++      run: npm ci
+     - name: Set up Java 8
+       # venus builds with Gradle 4.9, which only runs on Java 8-10
+       uses: actions/setup-java@v6
+       with:
+         distribution: temurin
+         java-version: '8'
++        cache: gradle
+     - name: Build venus
+       run: npx grunt buildvenus
+     - name: Build extension
+       run: npm run compile
++    - name: Lint
++      run: npm run eslint
++    - name: Test (Linux)
++      if: runner.os == 'Linux'
++      run: xvfb-run -a npm test
++    - name: Test
++      if: runner.os != 'Linux'
++      run: npm test
+     - name: Package extension
+-      run: npm run package    
+-    - run: mv riscv-venus-*.vsix riscv-venus.vsix
+-    - uses: actions/upload-artifact@v7
++      if: matrix.os == 'windows-latest'
++      run: npm run package
++    - name: Rename package
++      if: matrix.os == 'windows-latest'
++      run: mv riscv-venus-*.vsix riscv-venus.vsix
++    - name: Upload package
++      if: matrix.os == 'windows-latest'
++      uses: actions/upload-artifact@v7
+       with:
+         name: vsix-package
+         path: riscv-venus.vsix
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 6f03199..628dda5 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,10 +1,13 @@
++## Unreleased
++* CI: run lint and tests on Linux and Windows, cache npm and Gradle
++
+ ## 1.9.2
+ * Normalize all newlines in terminal output (#131)
+ * Fix build/release pipeline (Java 8 for Gradle, drop unavailable kotlinx-nodejs)
+ 
+ ## 1.9.1
+ * Add binary format to memory view
+ * Add option for selecting number of columns in memory
+ 
+ ## 1.9.0
+ * Better align controls in memory view

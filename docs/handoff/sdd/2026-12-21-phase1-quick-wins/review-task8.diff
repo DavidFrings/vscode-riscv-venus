@@ -1,0 +1,200 @@
+# Review package: d39b3c7..HEAD
+
+## Commits
+d0d166b chore: use command category, drop activate command
+
+## Files changed
+ CHANGELOG.md     |  3 +++
+ package.json     | 36 ++++++++++++++++++------------------
+ src/extension.ts |  7 -------
+ 3 files changed, 21 insertions(+), 25 deletions(-)
+
+## Diff
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 6f03199..40f9b54 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,10 +1,13 @@
++## Unreleased
++* Group commands under the Venus category, remove template "Activate Extension" command
++
+ ## 1.9.2
+ * Normalize all newlines in terminal output (#131)
+ * Fix build/release pipeline (Java 8 for Gradle, drop unavailable kotlinx-nodejs)
+ 
+ ## 1.9.1
+ * Add binary format to memory view
+ * Add option for selecting number of columns in memory
+ 
+ ## 1.9.0
+ * Better align controls in memory view
+diff --git a/package.json b/package.json
+index 91d8667..def667f 100644
+--- a/package.json
++++ b/package.json
+@@ -78,21 +78,20 @@
+ 		"source-map-loader": "^3.0.0",
+ 		"ts-loader": "^8.3.0",
+ 		"typescript": "^5.9.3",
+ 		"webpack": "^5.113.0",
+ 		"webpack-cli": "^4.2.0"
+ 	},
+ 	"main": "./dist/extension.js",
+ 	"activationEvents": [
+ 		"onDebug",
+ 		"onCommand:extension.riscv-venus.getProgramName",
+-		"onCommand:riscv-venus.activate",
+ 		"onLanguage:riscv",
+ 		"workspaceContains:**/*.{s, S}"
+ 	],
+ 	"contributes": {
+ 		"configuration": {
+ 			"properties": {
+ 				"riscv-venus.variableFormat": {
+ 					"type": "string",
+ 					"default": "hex",
+ 					"enum": [
+@@ -135,93 +134,94 @@
+ 				"riscv-venus.onlyShowUsedRegs": {
+ 					"type": "boolean",
+ 					"default": false,
+ 					"description": "Only show registers used during execution (experimental)"
+ 				}
+ 			}
+ 		},
+ 		"commands": [
+ 			{
+ 				"command": "riscv-venus.openAssembly",
+-				"title": "Venus: Open Assembly",
+-				"icon": {
+-					"light": "images/light/three-bars.svg",
+-					"dark": "images/dark/three-bars.svg"
+-				}
+-			},
+-			{
+-				"command": "riscv-venus.activate",
+-				"title": "Venus: Activate Extension",
++				"category": "Venus",
++				"title": "Open Assembly",
+ 				"icon": {
+ 					"light": "images/light/three-bars.svg",
+ 					"dark": "images/dark/three-bars.svg"
+ 				}
+ 			},
+ 			{
+ 				"command": "riscv-venus.openSettings",
+-				"title": "Venus: Open Settings",
++				"category": "Venus",
++				"title": "Open Settings",
+ 				"icon": {
+ 					"light": "images/light/three-bars.svg",
+ 					"dark": "images/dark/three-bars.svg"
+ 				}
+ 			},
+ 			{
+ 				"command": "riscv-venus.setVariableFormat",
+-				"title": "Venus: Set Variable Format",
++				"category": "Venus",
++				"title": "Set Variable Format",
+ 				"icon": {
+ 					"light": "images/light/three-bars.svg",
+ 					"dark": "images/dark/three-bars.svg"
+ 				}
+ 			},
+ 			{
+ 				"command": "riscv-venus.openLedMatrixUI",
+-				"title": "Venus: Open LED Matrix",
++				"category": "Venus",
++				"title": "Open LED Matrix",
+ 				"icon": {
+ 					"light": "images/light/three-bars.svg",
+ 					"dark": "images/dark/three-bars.svg"
+ 				}
+ 			},
+ 			{
+ 				"command": "riscv-venus.openRobotUI",
+-				"title": "Venus: Open Robot UI",
++				"category": "Venus",
++				"title": "Open Robot UI",
+ 				"icon": {
+ 					"light": "images/light/three-bars.svg",
+ 					"dark": "images/dark/three-bars.svg"
+ 				}
+ 			},
+ 			{
+ 				"command": "riscv-venus.openSevenSegBoardUI",
+-				"title": "Venus: Open Seven Segment Board UI",
++				"category": "Venus",
++				"title": "Open Seven Segment Board UI",
+ 				"icon": {
+ 					"light": "images/light/three-bars.svg",
+ 					"dark": "images/dark/three-bars.svg"
+ 				}
+ 			},
+ 			{
+ 				"command": "riscv-venus.openMemory",
+-				"title": "Venus: Open Memory",
++				"category": "Venus",
++				"title": "Open Memory",
+ 				"icon": {
+ 					"light": "images/light/three-bars.svg",
+ 					"dark": "images/dark/three-bars.svg"
+ 				}
+ 			},
+ 			{
+ 				"command": "riscv-venus.openTerminal",
+-				"title": "Venus: Open Terminal",
++				"category": "Venus",
++				"title": "Open Terminal",
+ 				"icon": {
+ 					"light": "images/light/three-bars.svg",
+ 					"dark": "images/dark/three-bars.svg"
+ 				}
+ 			},
+ 			{
+ 				"command": "riscv-venus.openDocumentation",
+-				"title": "Venus: Open Documentation",
++				"category": "Venus",
++				"title": "Open Documentation",
+ 				"icon": {
+ 					"light": "images/light/three-bars.svg",
+ 					"dark": "images/dark/three-bars.svg"
+ 				}
+ 			}
+ 		],
+ 		"views": {
+ 			"debug": [
+ 				{
+ 					"when": "venus:showOptionsMenu",
+diff --git a/src/extension.ts b/src/extension.ts
+index fabce4d..ada2e56 100644
+--- a/src/extension.ts
++++ b/src/extension.ts
+@@ -61,27 +61,20 @@ export function activate(context: vscode.ExtensionContext) {
+ 	}));
+ 
+ 	context.subscriptions.push(vscode.commands.registerCommand('riscv-venus.openAssembly', async config => {
+ 		AssemblyView.getInstance().show();
+ 	}));
+ 
+ 	context.subscriptions.push(vscode.commands.registerCommand('riscv-venus.openSettings', async config => {
+ 		vscode.commands.executeCommand('workbench.action.openSettings', 'riscv-venus');
+ 	}));
+ 
+-	context.subscriptions.push(vscode.commands.registerCommand('riscv-venus.activate', () => {
+-		// The code you place here will be executed every time your command is executed
+-
+-		// Display a message box to the user
+-		vscode.window.showInformationMessage('riscv-venus extension activated');
+-	  }));
+-
+ 	context.subscriptions.push(vscode.commands.registerCommand('riscv-venus.openMemory', async config => {
+ 		MemoryUI.getInstance().show();
+ 	}));
+ 
+ 	context.subscriptions.push(vscode.commands.registerCommand('riscv-venus.openTerminal', async config => {
+ 		venusTerminal.show();
+ 	}));
+ 
+ 	context.subscriptions.push(vscode.commands.registerCommand('riscv-venus.openDocumentation', async config => {
+ 		// Taken from: https://stackoverflow.com/questions/63960216/from-vs-code-extension-api-open-file-in-markdown-preview
