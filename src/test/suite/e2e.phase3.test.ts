@@ -129,4 +129,76 @@ suite('Phase 3', () => {
       await s.stop();
     });
   });
+
+  suite('close terminal on edit', () => {
+    const terminalOpen = () => vscode.window.terminals.some(t => t.name === 'Venus Terminal');
+    async function pollTerminal(open: boolean) {
+      for (let i = 0; i < 100 && terminalOpen() !== open; i++) { await new Promise(r => setTimeout(r, 200)); }
+    }
+    async function typeInto(doc: vscode.TextDocument) {
+      const edit = new vscode.WorkspaceEdit();
+      edit.insert(doc.uri, new vscode.Position(0, 0), '# x\n');
+      assert.ok(await vscode.workspace.applyEdit(edit));
+    }
+    /** Runs a program to its end; the finished session leaves the Venus Terminal open. */
+    async function runToEnd(file = writeProgram(EXIT)) {
+      const s = await startSession(file);
+      await s.waitFor('terminated');
+      await s.stop(); // waits until VS Code ended the session, so the session flag is cleared
+      await pollTerminal(true);
+      assert.ok(terminalOpen(), 'terminal open after the run');
+      return file;
+    }
+    const open = async (file: string) => vscode.workspace.openTextDocument(file);
+
+    test('edit without session closes the terminal', async function () {
+      this.timeout(WAIT_MS + 30000);
+      const doc = await open(await runToEnd());
+      await typeInto(doc);
+      await pollTerminal(false);
+      assert.ok(!terminalOpen());
+    });
+
+    test('edit while paused keeps the terminal', async function () {
+      this.timeout(WAIT_MS + 30000);
+      const file = writeProgram(EXIT);
+      const s = await startSession(file, { stopOnEntry: true });
+      try {
+        await s.waitFor('stopped');
+        await pollTerminal(true);
+        assert.ok(terminalOpen(), 'terminal open while paused');
+        await typeInto(await open(file));
+        await new Promise(r => setTimeout(r, 3000)); // short negative-check wait
+        assert.ok(terminalOpen());
+      } finally { await s.stop(); }
+    });
+
+    test('edit in a non-riscv file keeps the terminal', async function () {
+      this.timeout(WAIT_MS + 30000);
+      await runToEnd();
+      await typeInto(await open(writeProgram('hello\n', 'note.md')));
+      await new Promise(r => setTimeout(r, 3000)); // short negative-check wait
+      assert.ok(terminalOpen());
+    });
+
+    test('closeTerminalOnEdit=false keeps the terminal', async function () {
+      this.timeout(WAIT_MS + 30000);
+      try {
+        await vscode.workspace.getConfiguration('riscv-venus').update('closeTerminalOnEdit', false, vscode.ConfigurationTarget.Global);
+        const doc = await open(await runToEnd());
+        await typeInto(doc);
+        await new Promise(r => setTimeout(r, 3000)); // short negative-check wait
+        assert.ok(terminalOpen());
+      } finally { await resetSimulatorDefaults(); }
+    });
+
+    test('next start reopens the terminal', async function () {
+      this.timeout(2 * WAIT_MS + 30000);
+      const file = await runToEnd();
+      await typeInto(await open(file));
+      await pollTerminal(false);
+      assert.ok(!terminalOpen());
+      await runToEnd(file);
+    });
+  });
 });

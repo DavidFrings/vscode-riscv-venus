@@ -18,6 +18,7 @@ import { MemoryUI } from './memoryui/memoryUI';
 import { venusTerminal } from './terminal/venusTerminal';
 import { VenusMenuProvider } from './menu/venusMenu';
 import { AssemblyView } from './assemblyView';
+import { registerCloseTerminalOnEdit } from './terminal/closeOnEdit';
 
 /*
  * The compile time flag 'runMode' controls how the debug adapter is run.
@@ -60,6 +61,8 @@ export function activate(context: vscode.ExtensionContext) {
 	context.subscriptions.push(vscode.commands.registerCommand('riscv-venus.openSevenSegBoardUI', async config => {
 		VenusSevenSegBoardUI.getInstance().show();
 	}));
+
+	context.subscriptions.push(registerCloseTerminalOnEdit());
 
 	context.subscriptions.push(vscode.commands.registerCommand('riscv-venus.debugFile', async () => {
 		const doc = vscode.window.activeTextEditor?.document;

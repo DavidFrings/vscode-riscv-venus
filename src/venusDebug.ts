@@ -91,6 +91,8 @@ export class VenusDebugSession extends LoggingDebugSession {
 
 	// we don't support multiple threads, so we can use a hardcoded ID for the default thread
 	private static _threadId = 1;
+	/** True from the start of launchRequest until the session is disconnected or disposed. */
+	public static running = false;
 	// a Mock runtime (or debugger)
 	private _runtime: VenusRuntime;
 	private _variableHandles = new Handles<string>();
@@ -236,6 +238,7 @@ export class VenusDebugSession extends LoggingDebugSession {
 	}
 
 	protected async launchRequest(response: DebugProtocol.LaunchResponse, args: LaunchRequestArguments) {
+		VenusDebugSession.running = true;
 
 		venusTerminal.appendText('\n');
 		venusTerminal.appendText(`-------------------------------------------------------------------------------------------\n`);
@@ -685,7 +688,13 @@ export class VenusDebugSession extends LoggingDebugSession {
 		venusTerminal.appendText(`-------------------------------------------------------------------------------------------\n`);		
 		venusTerminal.appendText('\n');		
 		
+		VenusDebugSession.running = false; // after the appendText calls, they re-create the terminal
 		this.sendResponse(response);
+	}
+
+	public dispose(): void {
+		VenusDebugSession.running = false;
+		super.dispose();
 	}
 
 	//---- helpers

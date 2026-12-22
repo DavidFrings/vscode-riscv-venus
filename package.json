@@ -142,6 +142,11 @@
 					"default": true,
 					"description": "Open the LED Matrix, Robot or Seven Segment Board view automatically on the first ecall that uses it."
 				},
+				"riscv-venus.closeTerminalOnEdit": {
+					"type": "boolean",
+					"default": true,
+					"description": "Close the Venus Terminal when you start editing a RISC-V file while no program is running."
+				},
 				"riscv-venus.onlyShowUsedRegs": {
 					"type": "boolean",
 					"default": false,
