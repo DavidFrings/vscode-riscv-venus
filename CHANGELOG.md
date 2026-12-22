@@ -47,3 +47,4 @@
 
 ## 0.0.1-alpha
 * Very early preview, basic debugging and register view
+* Robot and Seven Segment Board use the shared webview base class with a Content Security Policy.

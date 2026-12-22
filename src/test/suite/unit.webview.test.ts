@@ -53,4 +53,38 @@ suite('Unit: webview', () => {
     assert.strictEqual(tabs().length, 1);
     await vscode.commands.executeCommand('workbench.action.closeAllEditors');
   });
+
+  test('extra template values are substituted', () => {
+    const html = renderWebviewHtml('<html><head></head><body>${svgSource}<script src="${scriptSrc}"></script></body></html>', values, { svgSource: '<svg></svg>' });
+    assert.ok(html.includes('<svg></svg>'));
+    assert.ok(!html.includes('${'));
+  });
+
+  test('robot and seven segment templates render with CSP', () => {
+    for (const f of ['robot/venusRobotUI.html', 'sevensegboard/venusSevenSegBoardUI.html']) {
+      const html = renderWebviewHtml(fs.readFileSync(path.join(root, 'src', f), 'utf8'), values, { svgSource: '<svg></svg>' });
+      assert.ok(html.includes('Content-Security-Policy'), f);
+      const scripts = html.match(/<script[\s>]/g)?.length ?? 0;
+      assert.ok(scripts > 0 && html.match(/<script nonce="abc"/g)?.length === scripts, f);
+      assert.ok(!html.includes('${'), f);
+    }
+  });
+
+  for (const [label, command] of [['Robot', 'riscv-venus.openRobotUI'], ['Seven Segment Board', 'riscv-venus.openSevenSegBoardUI']]) {
+    test(`${label} reopens as one tab`, async function () {
+      const tabs = () => (vscode.window as any).tabGroups.all.flatMap((g: any) => g.tabs).filter((t: any) => t.label === label);
+      const until = async (n: number) => { for (let i = 0; i < 100 && tabs().length !== n; i++) { await new Promise(r => setTimeout(r, 200)); } };
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+      await vscode.commands.executeCommand(command);
+      await until(1);
+      await (vscode.window as any).tabGroups.close(tabs());
+      await until(0);
+      assert.strictEqual(tabs().length, 0);
+      await vscode.commands.executeCommand(command);
+      await vscode.commands.executeCommand(command);
+      await until(1);
+      assert.strictEqual(tabs().length, 1);
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    });
+  }
 });

@@ -15,14 +15,18 @@ export function makeNonce(): string {
 /** Fills the placeholders of a view template, adds the Content Security Policy and the nonce on every script tag. */
 export function renderWebviewHtml(
 	template: string,
-	values: { scriptSrc: string; styleSrc: string; cspSource: string; nonce: string }
+	values: { scriptSrc: string; styleSrc: string; cspSource: string; nonce: string },
+	extra: Record<string, string> = {}
 ): string {
 	const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${values.cspSource} data:; style-src ${values.cspSource} 'unsafe-inline'; script-src 'nonce-${values.nonce}';">`
-	return template
+	let html = template
 		.replace(/<head[^>]*>/i, head => `${head}\n\t${csp}`)
 		.replace(/<script(?=[\s>])/gi, `<script nonce="${values.nonce}"`)
 		.split('${scriptSrc}').join(values.scriptSrc)
 		.split('${styleSrc}').join(values.styleSrc)
+	// after the CSP/nonce pass, so inserted content is not rewritten
+	for (const [k, v] of Object.entries(extra)) { html = html.split('${' + k + '}').join(v) }
+	return html
 }
 
 export interface WebviewPanelOptions {
@@ -33,7 +37,6 @@ export interface WebviewPanelOptions {
 	dir: string
 	/** File name without extension; `<name>.html`, `.js` and `.css` are loaded. */
 	name: string
-	onMessage?: (message: any) => void
 }
 
 /** Shared lifecycle of the Venus views: one panel, throttled state updates, CSP html. */
@@ -46,6 +49,12 @@ export abstract class VenusWebviewPanel {
 
 	/** Sends the current state to the webview. */
 	protected abstract postState(): void
+
+	/** Handles messages from the webview other than `alert`. */
+	protected onMessage(_message: any) {}
+
+	/** Extra `${name}` template values, filled in when the html is built. */
+	protected extraTemplateValues(): Record<string, string> { return {} }
 
 	protected schedule() { this.throttle.schedule() }
 
@@ -74,7 +83,7 @@ export abstract class VenusWebviewPanel {
 		panel.onDidChangeViewState(() => { if (panel.visible) { this.postState() } }, null, this.disposables)
 		panel.webview.onDidReceiveMessage(m => {
 			if (m?.command === 'alert') { vscode.window.showErrorMessage(m.text); return }
-			o.onMessage?.(m)
+			this.onMessage(m)
 		}, null, this.disposables)
 	}
 
@@ -93,7 +102,7 @@ export abstract class VenusWebviewPanel {
 			styleSrc: webview.asWebviewUri(file('css')).toString(),
 			cspSource: webview.cspSource,
 			nonce: makeNonce()
-		})
+		}, this.extraTemplateValues())
 	}
 
 	/** Posts a message to the webview if it is open. */
