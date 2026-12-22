@@ -46,30 +46,31 @@ let firstLaunchDone = false;
 
 // The first launch loads the Venus driver, whose 5 ms init timer throws a ClassCastException
 // (no real DOM here; pre-existing). Absorb exactly that error, like runtime.test.ts does, so it does not fail a test.
-async function absorbingInitError<T>(fn: () => Promise<T>): Promise<T> {
-  if (firstLaunchDone) { return fn(); }
+// The swallow listener stays until the first ClassCastException is seen or the first session terminated (whichever
+// first), so no timing guess decides; any other uncaught error is forwarded to the original listeners.
+function absorbInitError(sessionEnded: Promise<void>): void {
+  if (firstLaunchDone) { return; }
   firstLaunchDone = true;
   const saved = process.listeners('uncaughtException');
   process.removeAllListeners('uncaughtException');
-  const seen: any[] = [];
-  const swallow = (e: any) => { seen.push(e); };
-  process.on('uncaughtException', swallow);
-  try {
-    const result = await fn();
-    for (let i = 0; i < 40 && seen.length === 0; i++) { await sleep(25); }
-    return result;
-  } finally {
+  const restore = () => {
     process.removeListener('uncaughtException', swallow);
     saved.forEach(l => process.on('uncaughtException', l));
-    const unexpected = seen.filter(e => !/ClassCastException/.test(String(e?.message ?? e) + String(e?.constructor?.name)));
-    if (unexpected.length) { throw unexpected[0]; }
-  }
+  };
+  const swallow = (e: any, origin: any) => {
+    if (/ClassCastException/.test(String(e?.message ?? e) + String(e?.constructor?.name))) { restore(); return; }
+    restore();
+    // other errors keep failing the run as before; with no listener Node would exit, so rethrow asynchronously
+    if (saved.length) { saved.forEach(l => (l as any)(e, origin)); } else { setImmediate(() => { throw e; }); }
+  };
+  process.on('uncaughtException', swallow);
+  sessionEnded.then(() => { if (process.listeners('uncaughtException').includes(swallow)) { restore(); } });
 }
 
 export function writeProgram(source: string, name = 'test.s'): string {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'venus-e2e-')), name);
   fs.writeFileSync(file, source);
-  return file;
+  return fs.realpathSync.native(file); // canonical: no 8.3 short names or drive-letter case differences on Windows
 }
 
 function sleep(ms: number) { return new Promise(r => setTimeout(r, ms)); }
@@ -83,9 +84,12 @@ export async function startSession(program: string, extra: Partial<vscode.DebugC
   let session: vscode.DebugSession | undefined;
   const started = vscode.debug.onDidStartDebugSession(s => { if (s.name === name) { session = s; } });
   let terminated = false;
-  const ended = vscode.debug.onDidTerminateDebugSession(s => { if (s.name === name) { terminated = true; listeners.forEach(l => l()); } });
+  let markEnded!: () => void;
+  const sessionEnded = new Promise<void>(r => { markEnded = r; });
+  const ended = vscode.debug.onDidTerminateDebugSession(s => { if (s.name === name) { terminated = true; markEnded(); listeners.forEach(l => l()); } });
   try {
-    const ok = await absorbingInitError(async () => vscode.debug.startDebugging(undefined, config));
+    absorbInitError(sessionEnded);
+    const ok = await vscode.debug.startDebugging(undefined, config);
     if (!ok || !session) { throw new Error('startDebugging failed for ' + program); }
   } catch (e) {
     started.dispose(); ended.dispose();
@@ -116,13 +120,16 @@ export async function startSession(program: string, extra: Partial<vscode.DebugC
     events,
     waitFor,
     async stop() {
-      if (!terminated) {
-        await vscode.debug.stopDebugging(s);
-        for (let i = 0; i < 400 && !terminated; i++) { await sleep(50); }
-        if (!terminated) { throw new Error('session did not terminate within 20 s'); }
+      try {
+        if (!terminated) {
+          await vscode.debug.stopDebugging(s);
+          for (let i = 0; i < 400 && !terminated; i++) { await sleep(50); }
+          if (!terminated) { throw new Error('session did not terminate within 20 s'); }
+        }
+      } finally {
+        ended.dispose();
+        recorded.delete(name);
       }
-      ended.dispose();
-      recorded.delete(name);
     },
   };
 }

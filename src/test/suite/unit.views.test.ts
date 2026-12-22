@@ -10,9 +10,13 @@ const root = vscode.Uri.file(path.resolve(__dirname, '../../..'));
 
 suite('LED matrix ecalls', () => {
   test('0x100 and 0x101 return an empty result', () => {
-    const ui = VenusLedMatrixUI.createNewInstance(undefined, new UIState(new LedMatrix(10, 10)));
+    // Packed colour / fill semantics are covered in ledMatrix.test.ts; here one value proves the call reaches the matrix.
+    const m = new LedMatrix(10, 10);
+    const ui = VenusLedMatrixUI.createNewInstance(undefined, new UIState(m));
     assert.deepStrictEqual(ui.ecall(0x100, { a1: 0, a2: 1 }), {});
-    assert.deepStrictEqual(ui.ecall(0x101, { a1: 1 }), {});
+    assert.strictEqual(m.getLed(0, 0), 1);
+    assert.deepStrictEqual(ui.ecall(0x101, { a1: 2 }), {});
+    assert.strictEqual(m.getLed(5, 5), 2);
     ui.dispose();
   });
 
@@ -26,13 +30,13 @@ suite('LED matrix ecalls', () => {
 });
 
 suite('Robot ecall', () => {
-  const rows = (ui: VenusRobotUI): number[] => (VenusRobotUI as any)._uiState.getLedMatrix().ledState;
+  const rows = (): number[] => (VenusRobotUI as any)._uiState.getLedMatrix().ledState;
 
   test('0x110 stores a row and returns {}', () => {
     const ui = VenusRobotUI.createNewInstance(root, new RobotUIState(new RobotLedMatrix()));
     assert.deepStrictEqual(ui.ecall(0x110, { a1: 3, a2: 0xABC }), {});
-    assert.strictEqual(rows(ui)[3], 0xABC);
-    assert.strictEqual(rows(ui)[2], 0);
+    assert.strictEqual(rows()[3], 0xABC);
+    assert.strictEqual(rows()[2], 0);
     ui.dispose();
   });
 
@@ -40,7 +44,7 @@ suite('Robot ecall', () => {
     const ui = VenusRobotUI.createNewInstance(root, new RobotUIState(new RobotLedMatrix()));
     ui.ecall(0x110, { a1: 12, a2: 1 });
     assert.deepStrictEqual(ui.ecall(0x111, { a1: 0, a2: 1 }), {});
-    assert.deepStrictEqual(rows(ui), new Array(12).fill(0));
+    assert.deepStrictEqual(rows(), new Array(12).fill(0));
     ui.dispose();
   });
 });

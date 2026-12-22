@@ -13,7 +13,7 @@ function captureOutput() {
   const lines: string[] = [];
   const names = ['log', 'warn', 'error'] as const;
   const saved = names.map(n => Object.getOwnPropertyDescriptor(console, n)!);
-  names.forEach((n, i) => {
+  names.forEach(n => {
     const orig = (console as any)[n];
     // the extension host defines these as accessors, so plain assignment is ignored
     Object.defineProperty(console, n, {

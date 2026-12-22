@@ -22,10 +22,10 @@ suite('Unit: toPosixPath', () => {
   });
 
   test('backslashes are only converted where path.sep is a backslash', () => {
-    // Today's output on a posix host: path.sep is '/', so a windows path is not converted (the Windows branch is not reachable here).
-    assert.strictEqual(path.sep, '/');
-    assert.strictEqual(toPosixPath('C:\\a\\b.s'), 'C:\\a\\b.s');
-    assert.strictEqual(toPosixPath('C:\\a/b\\c.s'), 'C:\\a/b\\c.s');
+    // Today's output: on a posix host path.sep is '/', so a windows path is returned unchanged; on Windows every backslash becomes '/'.
+    const win = path.sep === '\\';
+    assert.strictEqual(toPosixPath('C:\\a\\b.s'), win ? 'C:/a/b.s' : 'C:\\a\\b.s');
+    assert.strictEqual(toPosixPath('C:\\a/b\\c.s'), win ? 'C:/a/b/c.s' : 'C:\\a/b\\c.s');
   });
 });
 
@@ -203,7 +203,10 @@ suite('Unit: resolveDebugConfiguration', () => {
     const d = vscode.debug.onDidStartDebugSession(s => seen.push(s.name));
     try {
       // The provider answers with showInformationMessage(...).then(...), which nobody dismisses here,
-      // so this promise stays pending; do not await it.
+      // so this promise stays pending; do not await it. This test therefore leaves startDebugging pending and a
+      // notification open: no later suite may rely on a clean notification state.
+      // The 3 s sleep is a negative check (nothing may happen); it cannot be an event wait, so it only bounds
+      // how long a wrongly started session would have to show up. It never makes the test pass wrongly: a late start is missed, not required.
       const result = vscode.debug.startDebugging(undefined, { type: 'venus', request: 'launch', name });
       assert.strictEqual(typeof result.then, 'function');
       result.then(undefined, () => { /* ignore */ });
